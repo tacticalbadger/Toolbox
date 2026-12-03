@@ -15,10 +15,15 @@
 //! desktop does as the mouse moves: two arrows in the left third of the
 //! desktop (and whenever a session starts), the standard arrow in the
 //! middle, no pointer in the right third.
+//!
+//! Keys are logged as they arrive, as scancodes (`key: down 1d`, with `e0`
+//! before the code of an extended key): this is how to see what a shortcut
+//! pressed on the Mac came to. Do not type anything into this server that
+//! should not be in its log.
 
 use std::time::Duration;
 
-use ironrdp::server::MouseEvent;
+use ironrdp::server::{KeyboardEvent, MouseEvent};
 
 const CF_UNICODETEXT: u32 = 13;
 
@@ -87,6 +92,7 @@ async fn main() {
     let mut last_summary = String::new();
     let mut activations = 0;
     let mut moves = 0;
+    let mut keys = 0;
     let mut zone = None;
     let mut arrows_sent = false;
     loop {
@@ -112,6 +118,22 @@ async fn main() {
             _ => None,
         });
         moves = observed.mouse.len();
+        let new_keys: Vec<String> = observed
+            .keys
+            .iter()
+            .skip(keys)
+            .map(|event| {
+                let name = |code: &u8, extended: &bool| format!("{}{code:02x}", if *extended { "e0 " } else { "" });
+                match event {
+                    KeyboardEvent::Pressed { code, extended } => format!("down {}", name(code, extended)),
+                    KeyboardEvent::Released { code, extended } => format!("up {}", name(code, extended)),
+                    KeyboardEvent::UnicodePressed(_) => "down (a character)".to_owned(),
+                    KeyboardEvent::UnicodeReleased(_) => "up (a character)".to_owned(),
+                    KeyboardEvent::Synchronize(_) => "lock keys".to_owned(),
+                }
+            })
+            .collect();
+        keys = observed.keys.len();
         let summary = format!(
             "keys={} mouse={} layouts={:?} graphics={:?} h264_frames={}",
             observed.keys.len(),
@@ -122,6 +144,9 @@ async fn main() {
         );
         drop(observed);
 
+        for key in new_keys {
+            eprintln!("key: {key}");
+        }
         if summary != last_summary {
             eprintln!("{summary}");
             last_summary = summary;

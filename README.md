@@ -294,6 +294,14 @@ to Unlock Vault.
   and choose Set Credential… and every connection underneath set to "Use the
   folder's credential" uses it, nearest folder first. Folders that hand one down show
   a key badge.
+- A password you typed in can be looked at again. In the editors a stored
+  password is a row of dots with an eye beside it: of a vault credential
+  (and its key passphrase), of a connection with its own username and
+  password, whatever its type, and of an account typed into an Active
+  Directory provider. The eye shows it and asks for Touch ID first, every
+  time, also when the vault is already open; hiding it puts it away
+  again. A stored private key is not shown, and a credential kept in
+  1Password has nothing here to show.
 - Providers (dynamic folders): a 1Password provider turns vault items into
   credentials via the `op` CLI; an Active Directory provider turns computer
   objects into connections (Windows → RDP, macOS → VNC, Linux → SSH, OUs as
@@ -337,12 +345,29 @@ to Unlock Vault.
   desktop (copy in Finder, paste in the remote Explorer). The Mac's
   clipboard is announced to a remote desktop only while its pane has the
   keyboard; see `docs/SECURITY-REVIEW.md` for exactly what a host can and
-  cannot get at.
-- View ▸ Remote Desktop has three switches for every RDP connection:
+  cannot get at. A host that refuses the announcement (it may, when it
+  cannot take one at that moment) is told again, for about half a minute;
+  one that refuses the first of a session is told for as long as the
+  session lasts, since until it takes one nothing can be copied either
+  way.
+- ⌘ is the remote desktop's Windows key, and ⌘C, ⌘X, ⌘V, ⌘A and ⌘Z arrive
+  there as Ctrl+C, X, V, A and Z, so copy and paste are the keys they are
+  on the Mac. The Windows key goes down only once ⌘ is pressed with
+  something else or let go on its own (the Start menu): a shortcut the Mac
+  keeps, like ⌘W, no longer opens the Start menu, and keys that are down
+  when the keyboard goes elsewhere are let go on the remote.
+- View ▸ Remote Desktop has four switches for every RDP connection:
   Retina Resolution (off asks for a desktop with a quarter of the pixels
   and scales it up: less sharp, less to encode, send and decode), Fast
   Graphics (off goes back to plain bitmap updates for a host
-  that misbehaves with the newer codecs) and Share Clipboard.
+  that misbehaves with the newer codecs), Share Clipboard, and the ⌘
+  shortcuts above (off sends all five with the Windows key). Show
+  Clipboard Log, in the same menu, opens the record the app keeps of
+  clipboard sharing: what was announced, asked for, handed over and
+  refused, with times, in
+  `~/Library/Logs/Toolbox/remote-desktop-clipboard.log`. It is for finding
+  out why a paste did not arrive, and holds nothing of what was copied: no
+  text, no file name, no size, no host name.
 - VNC through RoyalVNCKit, the engine Royal TS itself ships.
 - File Transfer connections (Type ▸ File Transfer) over SFTP, FTP over TLS
   (explicit FTPS) or plain FTP, opening a file browser: navigate, upload,
@@ -394,6 +419,10 @@ permission and with the screen locked, `--assume-keyboard` to treat remote deskt
 when the app cannot be frontmost (clipboard checks on a locked screen; never for normal use),
 `--demo-pointer` to bring a remote desktop under the mouse and log the cursor the system shows over it
 (with the test server's `--pointers`),
+`--demo-rdp-keys` to press ⌘ shortcuts in a remote desktop (the test server's log names every key it sees),
+`--edit-credential <id|new>` to open that sheet at launch, `--demo-secrets <connection|credential|provider>` to
+store a password of each kind and open that editor on it (only in a run against a store named in the environment),
+with `-demoShowSecrets YES` to show what is stored as the eye would and `-demoHideSecrets YES` to hide it again,
 `--unlock-vault` to unlock the vault at launch and
 log the outcome, `TOOLBOX_KEYCHAIN_SERVICE` to use a separate Keychain item for the vault key, and
 the standard defaults override `-vaultRequiresAuth NO` to skip the Touch ID step for that run.

@@ -754,3 +754,131 @@ Still not verified: the update taken by a copy installed in
 restart), an update of a copy in a folder the user cannot write to, what
 follows Install Update for a feed read under the 20-day exception, and
 the way back from a lost key.
+
+## Addendum — 2026-12-03, later: showing stored passwords, the clipboard's log, the ⌘ key in a remote desktop
+
+Three changes made together. Nothing here is released yet.
+
+### Showing a stored password
+
+A password the user typed into Toolbox can now be read back in the editor
+it was typed into: a vault credential's password and key passphrase, the
+password of a connection with its own username and password (any type),
+and the password of an account typed into an Active Directory provider. A
+stored private key is still never shown, and a credential kept in
+1Password has no secret in Toolbox to show.
+
+*Before:* the vault is opened once per launch (Touch ID or the login
+password) and stays open. Someone at an unattended, unlocked Mac with
+Toolbox running could connect to every host, and could not read a single
+password: no path in the app led from the vault to the screen.
+
+*Now there is one, behind its own question.* `VaultManager.secretToShow`
+is the only way a stored secret reaches a field. It asks for the owner
+(`deviceOwnerAuthentication`, the same check as for the vault) every time
+it is called, also while the vault is open. When the vault is still
+locked, opening it is that question, and it is not asked twice. The
+system's dialog names what is about to be shown. Cancelling leaves the
+field as it was.
+
+- Until the question is answered the field holds nothing: the dots are a
+  placeholder, always eight, and say nothing about the length.
+- The secret is in the field only while it is on show. Hiding it takes it
+  out again (the field goes back to "blank keeps what is stored"), so
+  showing it once more asks once more. Closing the editor discards it.
+  Like every secret the app handles, it is an ordinary string in memory
+  until then and is not wiped.
+- Saving while a stored password is on show writes the same password
+  back. Nothing else about saving changed.
+- With "Require Touch ID to Unlock Vault" switched off, showing a password
+  asks nothing, as opening the vault asks nothing. That switch already
+  meant "whoever is at this Mac may use the vault"; it now also means they
+  may read it. Its menu title does not say so.
+- What is on show is on the screen: a screen recording, a shared screen or
+  someone looking on sees it, and it can be copied out of the field like
+  any text.
+
+The testing aids for this (`--demo-secrets`, `-demoShowSecrets`,
+`-demoHideSecrets`) do nothing in a run against the user's own store, and
+show a secret by the same call the eye makes.
+
+Not verified: the question itself. The reveal was seen, in all three
+editors, with the requirement switched off for the run (as every
+unattended check is run); nobody was at the Mac to answer Touch ID, so
+that a password stays hidden until it is answered, and that it is asked
+again with the vault open, rest on reading `secretToShow`, not on a run.
+
+### The clipboard's log
+
+`~/Library/Logs/Toolbox/remote-desktop-clipboard.log` records what
+happens between the Mac's clipboard and remote desktops, with the time of
+each step, so that a paste that did not arrive can be explained
+afterwards. It is always on. The file is readable by the user only
+(0600), is replaced by a fresh one past half a megabyte (one previous file
+is kept), and is shown by View ▸ Remote Desktop ▸ Show Clipboard Log.
+
+*What a line can hold:* fixed words; the number of a session (a counter
+that starts over at every launch, not a host); the numbers of clipboard
+formats a host announced (the first sixteen); how many files or folders
+were offered; the Mac's clipboard change counter; how often a host
+refused; which of the five ⌘ shortcuts was turned into a Control shortcut;
+and, where an operation failed, the protocol library's description of the
+failure.
+
+*What it never holds:* text from either clipboard, the length of any text,
+the name or size of a file, the name or address of a host, a username.
+Format names are left out on purpose: a host chooses them, and they would
+be its way to write into this file. The core's lines are written in one
+place (`ClipboardSync` in `rdp.rs`); one test compares them word for word
+for a whole exchange, and another checks at the end of a real session
+that nothing that was copied appears in them.
+
+*What is new on disk:* a record of when the clipboard was used in remote
+desktop sessions and in which direction. There was none before.
+
+### Announcements a host refuses
+
+A host may answer the announcement of the Mac's clipboard with a refusal
+when it cannot take one at that moment. That used to end there: the host
+had not taken the offer, the Mac's clipboard had not changed, so nothing
+announced it again, and a paste on the host produced whatever was there
+before. And a refusal of the first announcement of a session left the
+channel closed for the whole session, in both directions.
+
+Now the same announcement is repeated: after 1, 2, 4, 8 and 16 seconds
+for an offer, after which the user is told; for the first one of a
+session at most every 30 seconds for as long as the session lasts. A
+host that restarts its side of the channel is told what stands, where it
+used to be told that the Mac's clipboard was empty.
+
+This repeats what was already said and says nothing new: the same
+formats, and for files the same list. What a host can ask for and gets is
+unchanged (the 2026-11-20 addendum): text only while the Mac's clipboard
+still holds what was announced, files only by their position in the list.
+A host can make the client repeat itself, a few small messages at a time,
+and that is all it gains.
+
+### The ⌘ key
+
+⌘C, ⌘X, ⌘V, ⌘A and ⌘Z in a remote desktop are sent as Control with the
+same key (View ▸ Remote Desktop has the switch). Until now ⌘ was the
+Windows key in every combination, so ⌘V was Windows+V and did not paste.
+This changes what the user's keystroke does on the host, not what the
+host can reach: a paste hands over only what was announced while the pane
+had the keyboard, as before.
+
+The Windows key is no longer sent the moment ⌘ goes down. It goes down
+when ⌘ is pressed with another key or a click, is tapped when ⌘ comes up
+alone, and is not sent at all for the five shortcuts or for one the Mac
+keeps (⌘W, ⌘T and the like, which used to open the host's Start menu as
+a side effect). When the pane loses the keyboard, every key the host
+holds down is released. Before, a key whose release went to another
+window stayed down on the host, and a Windows or Control key left down
+there turns whatever is typed next into shortcuts.
+
+Not verified: any of the three against a real Windows host. The clipboard
+fault that started this (text copied on the Mac does not paste on the
+host) was not reproduced against the test server, and its cause on the
+host is not known. The changes above mend faults found while looking for
+it, each of which would produce it on a host that behaves a certain way,
+and the log is there to show which it is, or that it is none of them.

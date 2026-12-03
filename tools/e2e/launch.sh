@@ -6,13 +6,16 @@
 # App args: --connect <id>, --files <id>, --local-terminal (repeatable,
 # each session in a tab of its own), --demo-type <text>
 # [--demo-type-after <secs>], --demo-merge, --demo-select-tab <n>,
-# --demo-key <letter>, --demo-filter-paste <id>, --expand-all,
+# --demo-key <letter>, --demo-filter-paste <id>, --demo-pointer,
+# --demo-rdp-keys, --expand-all,
 # --demo-move, --demo-close, --demo-split, --edit-connection <id|new>,
-# --edit-provider <id|new>, --demo-provider-rename <id> <name>,
+# --edit-provider <id|new>, --edit-credential <id|new>,
+# --demo-secrets <connection|credential|provider>,
+# --demo-provider-rename <id> <name>,
 # --demo-folder-rename <path> <new path>,
 # --set-folder-credential <path>, --unlock-vault,
 # --snapshot <dir> [--snapshot-after <secs>], --assume-keyboard,
-# -demoCredentialSearch <text>.
+# -demoCredentialSearch <text>, -demoShowSecrets YES, -demoHideSecrets YES.
 # This quits any Toolbox that is running. To leave one alone, start a second
 # instance by hand: open -n build/Toolbox.app --env … --args … (see below).
 set -euo pipefail

@@ -8,8 +8,11 @@
 //! ClearCodec) when the server has it, RemoteFX otherwise. Resizing goes
 //! through the Display Control channel and falls back to reconnecting at
 //! the new size when the server lacks it. The clipboard is shared over
-//! CLIPRDR (see `rdp_clipboard.rs`). What the server makes of its pointer
-//! is passed to the app, which shows it as the Mac's cursor (`RdpPointer`).
+//! CLIPRDR (see `rdp_clipboard.rs`; `ClipboardSync` here decides what is
+//! announced and answered, and keeps a log of it for the app). What the
+//! server makes of its pointer is passed to the app, which shows it as the
+//! Mac's cursor (`RdpPointer`). The Mac's Command key is the remote's
+//! Windows key, with exceptions the app names (`rdp_keys.rs`).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -17,7 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ironrdp::cliprdr::pdu::{ClipboardFormat, ClipboardFormatId, FileContentsResponse, FormatDataResponse};
+use ironrdp::cliprdr::pdu::{
+    ClipboardFormat, ClipboardFormatId, FileContentsResponse, FileDescriptor, FormatDataResponse,
+};
 use ironrdp::cliprdr::CliprdrClient;
 use ironrdp::connector::connection_activation::ConnectionActivationState;
 use ironrdp::connector::{self, BitmapConfig, ClientConnector, ConnectionResult, Credentials, DesktopSize};
@@ -34,6 +39,7 @@ use ironrdp::pdu::rdp::capability_sets::{
     client_codecs_capabilities, BitmapCodecs, CodecProperty, MajorPlatformType, RailSupportLevel,
 };
 use ironrdp::pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
+use ironrdp::pdu::PduResult;
 use ironrdp::session::image::DecodedImage;
 use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp::svc::{SvcMessage, SvcProcessorMessages};
@@ -53,6 +59,7 @@ use crate::rdp_clipboard::{
     build_file_offer, read_file_contents, text_for_remote, BoundedCliprdr, ClipboardBackend, ClipboardEvent, FileOffer,
 };
 use crate::rdp_h264::VideoToolboxDecoder;
+use crate::rdp_keys::{CommandKeys, KeyEvent};
 use crate::rdp_surface::{copy_as_bgra, FrameSurface};
 
 #[derive(Clone, uniffi::Record)]
@@ -196,6 +203,10 @@ pub trait RdpListener: Send + Sync {
     fn on_clipboard_text_requested(&self);
     /// Something worth telling the user that is not an error.
     fn on_notice(&self, message: String);
+    /// A line for the clipboard's log: what was announced, asked for,
+    /// handed over or refused, in the order it happened. Never text from a
+    /// clipboard, the name of a file or the size of anything.
+    fn on_clipboard_trace(&self, line: String);
 }
 
 enum Cmd {
@@ -204,6 +215,7 @@ enum Cmd {
     ClipboardOffer { has_text: bool, files: Vec<String> },
     ClipboardText(Option<String>),
     ClipboardFetchText,
+    ReleaseKeys,
     Close,
 }
 
@@ -217,6 +229,8 @@ struct Shared {
 pub struct RdpSession {
     tx: mpsc::UnboundedSender<Cmd>,
     shared: Arc<Shared>,
+    /// What the Mac's Command key has come to on the remote desktop.
+    command: Mutex<CommandKeys>,
 }
 
 #[uniffi::export]
@@ -250,7 +264,11 @@ impl RdpSession {
             listener.on_closed("connection failed".into(), false);
             shared.closed.store(true, Ordering::SeqCst);
         }
-        Arc::new(Self { tx, shared })
+        Arc::new(Self {
+            tx,
+            shared,
+            command: Mutex::new(CommandKeys::default()),
+        })
     }
 
     pub fn frame_size(&self) -> FrameSize {
@@ -297,11 +315,11 @@ impl RdpSession {
             RdpMouseButton::X1 => MouseButton::X1,
             RdpMouseButton::X2 => MouseButton::X2,
         };
-        self.send(vec![if pressed {
-            Operation::MouseButtonPressed(button)
+        if pressed {
+            self.send_after_command(CommandKeys::before_press, [Operation::MouseButtonPressed(button)]);
         } else {
-            Operation::MouseButtonReleased(button)
-        }]);
+            self.send(vec![Operation::MouseButtonReleased(button)]);
+        }
     }
 
     /// Wheel movement; 120 units is one notch.
@@ -315,18 +333,52 @@ impl RdpSession {
     /// A PC/AT set 1 scancode, `extended` for the E0-prefixed keys.
     pub fn key(&self, scancode: u8, extended: bool, pressed: bool) {
         let code = Scancode::from_u8(extended, scancode);
-        self.send(vec![if pressed { Operation::KeyPressed(code) } else { Operation::KeyReleased(code) }]);
+        if pressed {
+            self.send_after_command(CommandKeys::before_press, [Operation::KeyPressed(code)]);
+        } else {
+            self.send(vec![Operation::KeyReleased(code)]);
+        }
     }
 
     /// Text input for keys without a scancode.
     pub fn unicode(&self, code_point: u32, pressed: bool) {
-        if let Some(ch) = char::from_u32(code_point) {
-            self.send(vec![if pressed {
-                Operation::UnicodeKeyPressed(ch)
-            } else {
-                Operation::UnicodeKeyReleased(ch)
-            }]);
+        let Some(ch) = char::from_u32(code_point) else {
+            return;
+        };
+        if pressed {
+            self.send_after_command(CommandKeys::before_press, [Operation::UnicodeKeyPressed(ch)]);
+        } else {
+            self.send(vec![Operation::UnicodeKeyReleased(ch)]);
         }
+    }
+
+    /// One of the Mac's Command keys went down or up. It is the remote
+    /// desktop's Windows key, but the remote hears of it only once it is
+    /// known what it was pressed for: with another key or a click it is the
+    /// Windows key held, alone it is a tap of that key (the Start menu), and
+    /// for `control_shortcut` and `command_key_used` it is nothing at all.
+    pub fn command_key(&self, right: bool, pressed: bool) {
+        self.send_after_command(|command| command.changed(right, pressed), []);
+    }
+
+    /// Command with this key, sent to the remote desktop as Control with it:
+    /// ⌘V arrives as Ctrl+V. The whole stroke, down and up.
+    pub fn control_shortcut(&self, scancode: u8, extended: bool) {
+        self.send_after_command(|command| command.with_control(scancode, extended), []);
+    }
+
+    /// The app kept the shortcut Command was pressed for (⌘W closes the
+    /// pane): the remote desktop is not to see a tap of its Windows key.
+    pub fn command_key_used(&self) {
+        lock_or_recover(&self.command).kept_by_the_mac();
+    }
+
+    /// The pane lost the keyboard: every key and button the remote desktop
+    /// holds down is let go, since their releases will not be seen here.
+    pub fn release_keys(&self) {
+        let mut command = lock_or_recover(&self.command);
+        command.reset();
+        let _ = self.tx.send(Cmd::ReleaseKeys);
     }
 
     /// Asks the server for a new desktop size (adjusted by `rdp_desktop_size`).
@@ -373,6 +425,32 @@ impl RdpSession {
 impl RdpSession {
     fn send(&self, ops: Vec<Operation>) {
         let _ = self.tx.send(Cmd::Operations(ops));
+    }
+
+    /// Sends what `change` makes of the Command key, then `then`, as one
+    /// batch: a Windows key that is due goes down before the key it is
+    /// held with.
+    fn send_after_command(
+        &self,
+        change: impl FnOnce(&mut CommandKeys) -> Vec<KeyEvent>,
+        then: impl IntoIterator<Item = Operation>,
+    ) {
+        let mut command = lock_or_recover(&self.command);
+        let mut ops: Vec<Operation> = change(&mut command)
+            .into_iter()
+            .map(|key| {
+                let code = Scancode::from_u8(key.extended, key.code);
+                if key.pressed {
+                    Operation::KeyPressed(code)
+                } else {
+                    Operation::KeyReleased(code)
+                }
+            })
+            .collect();
+        ops.extend(then);
+        if !ops.is_empty() {
+            self.send(ops);
+        }
     }
 }
 
@@ -707,6 +785,10 @@ const MAX_CLIPBOARD_LOCKS: usize = 100;
 /// not a standing grant.
 const CLIPBOARD_LOCK_IDLE: Duration = Duration::from_secs(60);
 
+/// How often the remote may refuse the announcement of one clipboard and
+/// still be told again.
+const MAX_REFUSED_OFFERS: u32 = 5;
+
 /// The files of a clipboard offer by list position; `None` marks a folder.
 type OfferedFiles = Arc<Vec<Option<PathBuf>>>;
 
@@ -714,6 +796,30 @@ type OfferedFiles = Arc<Vec<Option<PathBuf>>>;
 enum Work {
     FileOffer { generation: u64, has_text: bool, offer: FileOffer },
     FileContents(FileContentsResponse<'static>),
+}
+
+/// What this side last announced as its clipboard, so that it can be said
+/// again.
+#[derive(Default)]
+enum Announced {
+    #[default]
+    Nothing,
+    Text,
+    Files(Vec<FileDescriptor>),
+}
+
+/// How long to wait before announcing again once the remote has refused
+/// the list `refusals` times in a row; `None` when that was once too often.
+/// The channel's first list is repeated for as long as the session lasts,
+/// more and more slowly: until the remote takes one there is no clipboard
+/// at all.
+fn announce_again_after(refusals: u32, channel_open: bool) -> Option<Duration> {
+    match refusals {
+        0 => None,
+        1..=MAX_REFUSED_OFFERS => Some(Duration::from_secs(1 << (refusals - 1))),
+        _ if channel_open => None,
+        _ => Some(Duration::from_secs(30)),
+    }
 }
 
 /// Which side's clipboard is shared, and what the remote may ask for.
@@ -726,10 +832,17 @@ struct ClipboardSync {
     /// Counts offers and remote copies, so a file list still being built
     /// for an older clipboard is dropped.
     generation: u64,
+    /// What the remote was last told this side's clipboard holds.
+    announced: Announced,
+    /// How often in a row the remote refused that, and when to say it again.
+    refusals: u32,
+    announce_at: Option<Instant>,
     /// The remote may ask for the text this side offered.
     text_offered: bool,
     /// The files this side offered and still owns.
     files: Option<OfferedFiles>,
+    /// The remote has begun to read them (noted in the log once).
+    files_read: bool,
     /// Offers the remote locked, with the time each was last read: a paste
     /// in progress keeps reading its files after the clipboard has moved on.
     locked: HashMap<u32, (OfferedFiles, Instant)>,
@@ -738,54 +851,76 @@ struct ClipboardSync {
     /// Text requests sent to the remote and not yet answered.
     fetches: u32,
     file_reads: usize,
+    /// Lines for the clipboard's log (`RdpListener::on_clipboard_trace`),
+    /// until the session loop passes them on. What happened, in order;
+    /// never what was on a clipboard.
+    trace: Vec<String>,
 }
 
-/// Runs `call` on the clipboard channel and encodes what it wants sent.
-/// A failure is logged and costs the clipboard operation, never the
-/// session; a server without the channel lands here too.
-fn with_cliprdr(
+/// Lets `act` use the clipboard channel and encodes what it wants sent.
+/// Without the channel (not shared, or a server that has none) nothing
+/// happens.
+fn on_clipboard_channel(
     stage: &mut ActiveStage,
-    what: &str,
-    call: impl FnOnce(&mut CliprdrClient) -> ironrdp::pdu::PduResult<SvcProcessorMessages<CliprdrClient>>,
+    sync: &mut ClipboardSync,
+    act: impl FnOnce(&mut ClipboardSync, &mut CliprdrClient) -> Vec<SvcMessage>,
 ) -> Vec<u8> {
-    let Some(cliprdr) = stage.get_svc_processor_mut::<BoundedCliprdr>() else {
+    let Some(channel) = stage.get_svc_processor_mut::<BoundedCliprdr>() else {
         return Vec::new();
     };
-    let messages: Vec<SvcMessage> = match call(&mut cliprdr.0) {
-        Ok(messages) => messages.into(),
-        Err(e) => {
-            log::warn!("clipboard {what} failed: {e}");
-            return Vec::new();
-        }
-    };
+    let messages = act(sync, &mut channel.0);
     if messages.is_empty() {
         return Vec::new();
     }
     match stage.process_svc_processor_messages::<BoundedCliprdr>(messages.into()) {
         Ok(frame) => frame,
         Err(e) => {
-            log::warn!("clipboard {what} could not be sent: {e}");
+            sync.note(format!("failed: could not be sent: {e}"));
             Vec::new()
         }
     }
 }
 
 impl ClipboardSync {
-    /// Announces what this side's clipboard holds. Returns the frame to send.
+    fn note(&mut self, line: impl Into<String>) {
+        self.trace.push(line.into());
+    }
+
+    /// What the channel wants sent for a call on it. A failure is noted and
+    /// costs the clipboard operation, never the session.
+    fn sent(&mut self, what: &str, result: PduResult<SvcProcessorMessages<CliprdrClient>>) -> Vec<SvcMessage> {
+        match result {
+            Ok(messages) => messages.into(),
+            Err(e) => {
+                self.note(format!("failed: {what}: {e}"));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Takes what this side's clipboard holds. Returns what to send.
     fn offer(
         &mut self,
-        stage: &mut ActiveStage,
+        channel: &mut CliprdrClient,
         has_text: bool,
         files: Vec<String>,
         work: &mpsc::UnboundedSender<Work>,
-    ) -> Vec<u8> {
+    ) -> Vec<SvcMessage> {
+        let what = match (files.len(), has_text) {
+            (0, false) => "nothing".to_owned(),
+            (0, true) => "text".to_owned(),
+            (1, _) => "1 file or folder".to_owned(),
+            (count, _) => format!("{count} files or folders"),
+        };
         if !self.ready {
+            self.note(format!("offer: {what}, kept until the channel is open"));
             self.waiting_offer = Some((has_text, files));
             return Vec::new();
         }
+        self.note(format!("offer: {what}"));
         self.generation += 1;
         if files.is_empty() {
-            return self.offer_text(stage, has_text);
+            return self.announce(channel, if has_text { Announced::Text } else { Announced::Nothing });
         }
         // Walking a copied folder touches the disk; the earlier offer stays
         // in force until the list is ready.
@@ -798,22 +933,92 @@ impl ClipboardSync {
         Vec::new()
     }
 
-    fn offer_text(&mut self, stage: &mut ActiveStage, has_text: bool) -> Vec<u8> {
+    /// Announces `what` as this side's clipboard. It is new, so refusals of
+    /// what was announced before no longer count.
+    fn announce(&mut self, channel: &mut CliprdrClient, what: Announced) -> Vec<SvcMessage> {
+        self.announced = what;
+        self.refusals = 0;
+        self.announce_at = None;
+        self.send_announcement(channel)
+    }
+
+    /// Sends the list for what is announced, for the first time or again.
+    fn send_announcement(&mut self, channel: &mut CliprdrClient) -> Vec<SvcMessage> {
         const TEXT: [ClipboardFormat; 1] = [ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)];
-        self.files = None;
-        self.text_offered = has_text;
-        let formats: &[ClipboardFormat] = if has_text { &TEXT } else { &[] };
-        with_cliprdr(stage, "announcement", |cliprdr| cliprdr.initiate_copy(formats))
+        self.files_read = false;
+        match &self.announced {
+            Announced::Nothing => {
+                self.files = None;
+                self.text_offered = false;
+                let list = channel.initiate_copy(&[]);
+                self.note("announced: nothing");
+                self.sent("announcing nothing", list)
+            }
+            Announced::Text => {
+                self.files = None;
+                self.text_offered = true;
+                let list = channel.initiate_copy(&TEXT);
+                self.note("announced: text");
+                self.sent("announcing text", list)
+            }
+            Announced::Files(descriptors) => {
+                let count = descriptors.len();
+                let list = channel.initiate_file_copy(descriptors.clone());
+                self.note(format!("announced: {count} files and folders"));
+                self.sent("announcing files", list)
+            }
+        }
+    }
+
+    /// The moment to repeat an announcement the remote refused has come.
+    fn announce_again(&mut self, channel: &mut CliprdrClient) -> Vec<SvcMessage> {
+        self.announce_at = None;
+        self.note("announcing again");
+        self.send_announcement(channel)
+    }
+
+    /// The remote took or refused the list this side last sent. A refusal
+    /// is not final: the remote could not take the list at that moment (its
+    /// clipboard was busy, its desktop not yet there), and since nothing
+    /// changed on this side, nothing else would announce it again.
+    fn list_answered(&mut self, accepted: bool, listener: &Arc<dyn RdpListener>) {
+        if accepted {
+            self.refusals = 0;
+            self.announce_at = None;
+            self.note("remote: took the list");
+            return;
+        }
+        self.refusals += 1;
+        let refusals = self.refusals;
+        match announce_again_after(refusals, self.ready) {
+            Some(wait) => {
+                self.announce_at = Some(Instant::now() + wait);
+                self.note(format!(
+                    "remote: refused the list ({refusals} in a row); announcing again in {} s",
+                    wait.as_secs()
+                ));
+            }
+            None => {
+                self.announce_at = None;
+                self.note(format!("remote: refused the list ({refusals} in a row); not announcing it again"));
+                if !matches!(self.announced, Announced::Nothing) {
+                    listener.on_notice(
+                        "The remote desktop is not taking this Mac's clipboard. Copy again to offer it once more."
+                            .into(),
+                    );
+                }
+            }
+        }
     }
 
     fn offer_files(
         &mut self,
-        stage: &mut ActiveStage,
+        channel: &mut CliprdrClient,
         listener: &Arc<dyn RdpListener>,
         generation: u64,
         has_text: bool,
         offer: FileOffer,
-    ) -> Vec<u8> {
+    ) -> Vec<SvcMessage> {
         if generation != self.generation {
             return Vec::new(); // the clipboard has moved on
         }
@@ -826,98 +1031,167 @@ impl ClipboardSync {
                 crate::rdp_clipboard::MAX_OFFERED_FILES
             ));
         }
+        let text = if has_text { Announced::Text } else { Announced::Nothing };
         if descriptors.is_empty() {
-            return self.offer_text(stage, has_text);
+            return self.announce(channel, text);
         }
-        let Some(cliprdr) = stage.get_svc_processor_mut::<BoundedCliprdr>() else {
-            return Vec::new();
-        };
-        match cliprdr.0.initiate_file_copy(descriptors) {
+        match channel.initiate_file_copy(descriptors.clone()) {
             Ok(messages) => {
+                self.note(format!("announced: {} files and folders", descriptors.len()));
                 self.files = Some(Arc::new(sources));
+                self.files_read = false;
                 self.text_offered = false;
-                with_cliprdr(stage, "file announcement", |_| Ok(messages))
+                self.announced = Announced::Files(descriptors);
+                self.refusals = 0;
+                self.announce_at = None;
+                messages.into()
             }
             Err(e) => {
-                log::warn!("clipboard files were not announced: {e}");
+                self.note(format!("failed: announcing files: {e}"));
                 listener.on_notice("This remote desktop does not accept files from the clipboard.".into());
-                self.offer_text(stage, has_text)
+                self.announce(channel, text)
             }
         }
     }
 
-    fn provide_text(&mut self, stage: &mut ActiveStage, text: Option<String>) -> Vec<u8> {
+    fn provide_text(&mut self, channel: &mut CliprdrClient, text: Option<String>) -> Vec<SvcMessage> {
         if self.text_requests.pop_front().is_none() {
-            return Vec::new(); // nothing was asked for, or it timed out
-        }
-        let response = match text {
-            Some(text) if self.text_offered => FormatDataResponse::new_unicode_string(&text_for_remote(&text)),
-            _ => FormatDataResponse::new_error(),
-        };
-        with_cliprdr(stage, "text", |cliprdr| cliprdr.submit_format_data(response))
-    }
-
-    fn fetch_text(&mut self, stage: &mut ActiveStage) -> Vec<u8> {
-        if !self.ready {
+            // Nothing was asked for, or it timed out.
+            self.note("app: an answer nobody is waiting for; dropped");
             return Vec::new();
         }
-        let frame =
-            with_cliprdr(stage, "text request", |cliprdr| cliprdr.initiate_paste(ClipboardFormatId::CF_UNICODETEXT));
-        if !frame.is_empty() {
-            self.fetches += 1;
-        }
-        frame
+        let response = match text {
+            Some(text) if self.text_offered => {
+                self.note("app: handed the text over");
+                FormatDataResponse::new_unicode_string(&text_for_remote(&text))
+            }
+            Some(_) => {
+                self.note("app: the text is no longer on offer; refused");
+                FormatDataResponse::new_error()
+            }
+            None => {
+                self.note("app: has no text to give; refused");
+                FormatDataResponse::new_error()
+            }
+        };
+        let answer = channel.submit_format_data(response);
+        self.sent("answering with text", answer)
     }
 
-    fn file_contents_read(&mut self, stage: &mut ActiveStage, response: FileContentsResponse<'static>) -> Vec<u8> {
+    fn fetch_text(&mut self, channel: &mut CliprdrClient) -> Vec<SvcMessage> {
+        if !self.ready {
+            self.note("fetch: the channel is not open");
+            return Vec::new();
+        }
+        let request = channel.initiate_paste(ClipboardFormatId::CF_UNICODETEXT);
+        let messages = self.sent("asking for the remote's text", request);
+        if !messages.is_empty() {
+            self.fetches += 1;
+            self.note("fetch: asking the remote for its text");
+        }
+        messages
+    }
+
+    fn file_contents_read(
+        &mut self,
+        channel: &mut CliprdrClient,
+        response: FileContentsResponse<'static>,
+    ) -> Vec<SvcMessage> {
         self.file_reads = self.file_reads.saturating_sub(1);
-        with_cliprdr(stage, "file contents", |cliprdr| cliprdr.submit_file_contents(response))
+        let answer = channel.submit_file_contents(response);
+        self.sent("answering with file contents", answer)
+    }
+
+    fn refuse_data(&mut self, channel: &mut CliprdrClient) -> Vec<SvcMessage> {
+        let refusal = channel.submit_format_data(FormatDataResponse::new_error());
+        self.sent("refusing", refusal)
     }
 
     fn handle(
         &mut self,
         event: ClipboardEvent,
-        stage: &mut ActiveStage,
+        channel: &mut CliprdrClient,
         listener: &Arc<dyn RdpListener>,
         work: &mpsc::UnboundedSender<Work>,
-    ) -> Vec<u8> {
+    ) -> Vec<SvcMessage> {
         match event {
-            // The channel opens with this side's (still empty) format list.
-            ClipboardEvent::FormatListWanted => with_cliprdr(stage, "handshake", |cliprdr| cliprdr.initiate_copy(&[])),
+            // The remote is ready for this side's list: an empty one while
+            // the channel opens, since nothing is shared until the app
+            // offers it. A remote that says so again later has started its
+            // clipboard over and hears what stands; an empty list then
+            // would take this side's offer back.
+            ClipboardEvent::FormatListWanted => {
+                self.note(if self.ready {
+                    "channel: the remote started over; announcing again"
+                } else {
+                    "channel: the remote is ready; sending capabilities and this side's list"
+                });
+                self.refusals = 0;
+                self.announce_at = None;
+                self.send_announcement(channel)
+            }
             ClipboardEvent::Ready => {
                 self.ready = true;
-                let frame = match self.waiting_offer.take() {
-                    Some((has_text, files)) => self.offer(stage, has_text, files, work),
+                self.note("channel: open");
+                let messages = match self.waiting_offer.take() {
+                    Some((has_text, files)) => self.offer(channel, has_text, files, work),
                     None => Vec::new(),
                 };
                 listener.on_clipboard_ready();
-                frame
+                messages
             }
-            ClipboardEvent::RemoteCopied { has_text } => {
+            ClipboardEvent::ListAnswered(accepted) => {
+                self.list_answered(accepted, listener);
+                Vec::new()
+            }
+            ClipboardEvent::RemoteCopied { has_text, formats } => {
+                self.note(format!(
+                    "remote: copied, formats {formats:?}, {}",
+                    if has_text { "text among them" } else { "no text" }
+                ));
                 // The remote clipboard is no longer ours to serve.
                 self.generation += 1;
                 self.text_offered = false;
                 self.files = None;
+                self.announced = Announced::Nothing;
+                self.refusals = 0;
+                self.announce_at = None;
                 listener.on_clipboard_remote_changed(has_text);
                 Vec::new()
             }
             ClipboardEvent::DataRequested(format) => {
-                let wanted = self.text_offered && format == ClipboardFormatId::CF_UNICODETEXT;
-                if wanted && self.text_requests.len() < MAX_TEXT_REQUESTS {
+                let number = format.value();
+                if !self.text_offered {
+                    self.note(format!("remote: asks for format {number}; refused, no text is on offer"));
+                    self.refuse_data(channel)
+                } else if format != ClipboardFormatId::CF_UNICODETEXT {
+                    self.note(format!(
+                        "remote: asks for format {number}; refused, only text (format 13) is on offer"
+                    ));
+                    self.refuse_data(channel)
+                } else if self.text_requests.len() >= MAX_TEXT_REQUESTS {
+                    self.note("remote: asks for the text; refused, too many requests are waiting");
+                    self.refuse_data(channel)
+                } else {
+                    self.note("remote: asks for the text; asking the app");
                     self.text_requests.push_back(Instant::now() + CLIPBOARD_TEXT_WAIT);
                     listener.on_clipboard_text_requested();
                     Vec::new()
-                } else {
-                    with_cliprdr(stage, "refusal", |cliprdr| cliprdr.submit_format_data(FormatDataResponse::new_error()))
                 }
             }
             ClipboardEvent::RemoteText(text) => {
                 // Only text this side asked for is passed on.
-                if self.fetches > 0 {
-                    self.fetches -= 1;
-                    if let Some(text) = text {
+                if self.fetches == 0 {
+                    self.note("remote: sent text nobody asked for; dropped");
+                    return Vec::new();
+                }
+                self.fetches -= 1;
+                match text {
+                    Some(text) => {
+                        self.note("remote: sent its text");
                         listener.on_clipboard_text(text);
                     }
+                    None => self.note("remote: had no text to send"),
                 }
                 Vec::new()
             }
@@ -931,6 +1205,9 @@ impl ClipboardSync {
                     }),
                     None => self.files.clone(),
                 };
+                if !std::mem::replace(&mut self.files_read, true) {
+                    self.note("remote: reading the files");
+                }
                 match sources {
                     Some(sources) if self.file_reads < MAX_FILE_READS => {
                         self.file_reads += 1;
@@ -940,9 +1217,10 @@ impl ClipboardSync {
                         });
                         Vec::new()
                     }
-                    _ => with_cliprdr(stage, "file refusal", |cliprdr| {
-                        cliprdr.submit_file_contents(FileContentsResponse::new_error(request.stream_id))
-                    }),
+                    _ => {
+                        let refusal = channel.submit_file_contents(FileContentsResponse::new_error(request.stream_id));
+                        self.sent("refusing a file", refusal)
+                    }
                 }
             }
             ClipboardEvent::Locked(lock) => {
@@ -963,23 +1241,31 @@ impl ClipboardSync {
     /// Fails text requests the app did not answer in time, forgets locked
     /// files that are neither on the clipboard nor being read, and lets the
     /// channel expire its own stale state.
-    fn housekeeping(&mut self, stage: &mut ActiveStage) -> Vec<Vec<u8>> {
-        let mut frames = Vec::new();
+    fn housekeeping(&mut self, channel: &mut CliprdrClient) -> Vec<SvcMessage> {
+        let mut messages = Vec::new();
         let now = Instant::now();
         while self.text_requests.front().is_some_and(|deadline| *deadline <= now) {
             self.text_requests.pop_front();
-            frames.push(with_cliprdr(stage, "refusal", |cliprdr| {
-                cliprdr.submit_format_data(FormatDataResponse::new_error())
-            }));
+            self.note("app: no answer in time; refused");
+            messages.extend(self.refuse_data(channel));
         }
         let current = self.files.as_ref();
         self.locked.retain(|_, (files, last_read)| {
             current.is_some_and(|current| Arc::ptr_eq(current, files)) || last_read.elapsed() < CLIPBOARD_LOCK_IDLE
         });
         if self.ready {
-            frames.push(with_cliprdr(stage, "timeouts", CliprdrClient::drive_timeouts));
+            let timeouts = channel.drive_timeouts();
+            messages.extend(self.sent("timeouts", timeouts));
         }
-        frames
+        messages
+    }
+}
+
+/// Until `when`; for ever when there is no such moment.
+async fn until(when: Option<Instant>) {
+    match when {
+        Some(when) => tokio::time::sleep_until(when.into()).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1030,6 +1316,7 @@ async fn active_session(
             Frame(std::io::Result<(ironrdp::pdu::Action, bytes::BytesMut)>),
             Cmd(Option<Cmd>),
             Clipboard(ClipboardEvent),
+            AnnounceAgain,
             Work(Work),
             Housekeeping,
         }
@@ -1037,6 +1324,7 @@ async fn active_session(
             frame = reader.read_pdu() => Event::Frame(frame),
             cmd = rx.recv() => Event::Cmd(cmd),
             Some(event) = next_clipboard_event(&mut clipboard_events) => Event::Clipboard(event),
+            _ = until(clipboard.announce_at) => Event::AnnounceAgain,
             Some(work) = work_rx.recv() => Event::Work(work),
             _ = housekeeping.tick() => Event::Housekeeping,
         };
@@ -1088,8 +1376,11 @@ async fn active_session(
                 }
                 return Ok(Flow::Closed("closed".into()));
             }
-            Event::Cmd(Some(Cmd::Operations(ops))) => {
-                let events: Vec<FastPathInputEvent> = input.apply(ops).into_iter().collect();
+            Event::Cmd(Some(input_cmd @ (Cmd::Operations(_) | Cmd::ReleaseKeys))) => {
+                let events: Vec<FastPathInputEvent> = match input_cmd {
+                    Cmd::Operations(ops) => input.apply(ops).into_iter().collect(),
+                    _ => input.release_all().into_iter().collect(),
+                };
                 if events.is_empty() {
                     Vec::new()
                 } else {
@@ -1107,21 +1398,46 @@ async fn active_session(
                 Vec::new()
             }
             Event::Cmd(Some(Cmd::ClipboardOffer { has_text, files })) => {
-                frame_output(clipboard.offer(&mut active_stage, has_text, files, &work_tx))
+                frame_output(on_clipboard_channel(&mut active_stage, &mut clipboard, |sync, channel| {
+                    sync.offer(channel, has_text, files, &work_tx)
+                }))
             }
-            Event::Cmd(Some(Cmd::ClipboardText(text))) => frame_output(clipboard.provide_text(&mut active_stage, text)),
-            Event::Cmd(Some(Cmd::ClipboardFetchText)) => frame_output(clipboard.fetch_text(&mut active_stage)),
-            Event::Clipboard(event) => frame_output(clipboard.handle(event, &mut active_stage, listener, &work_tx)),
+            Event::Cmd(Some(Cmd::ClipboardText(text))) => {
+                frame_output(on_clipboard_channel(&mut active_stage, &mut clipboard, |sync, channel| {
+                    sync.provide_text(channel, text)
+                }))
+            }
+            Event::Cmd(Some(Cmd::ClipboardFetchText)) => {
+                frame_output(on_clipboard_channel(&mut active_stage, &mut clipboard, ClipboardSync::fetch_text))
+            }
+            Event::Clipboard(event) => {
+                frame_output(on_clipboard_channel(&mut active_stage, &mut clipboard, |sync, channel| {
+                    sync.handle(event, channel, listener, &work_tx)
+                }))
+            }
+            Event::AnnounceAgain => {
+                // Cleared here too: without the channel nothing below runs,
+                // and a moment that stays in the past would spin this loop.
+                clipboard.announce_at = None;
+                frame_output(on_clipboard_channel(&mut active_stage, &mut clipboard, ClipboardSync::announce_again))
+            }
             Event::Work(Work::FileOffer { generation, has_text, offer }) => {
-                frame_output(clipboard.offer_files(&mut active_stage, listener, generation, has_text, offer))
+                frame_output(on_clipboard_channel(&mut active_stage, &mut clipboard, |sync, channel| {
+                    sync.offer_files(channel, listener, generation, has_text, offer)
+                }))
             }
             Event::Work(Work::FileContents(response)) => {
-                frame_output(clipboard.file_contents_read(&mut active_stage, response))
+                frame_output(on_clipboard_channel(&mut active_stage, &mut clipboard, |sync, channel| {
+                    sync.file_contents_read(channel, response)
+                }))
             }
             Event::Housekeeping => {
-                clipboard.housekeeping(&mut active_stage).into_iter().flat_map(frame_output).collect()
+                frame_output(on_clipboard_channel(&mut active_stage, &mut clipboard, ClipboardSync::housekeeping))
             }
         };
+        for line in clipboard.trace.drain(..) {
+            listener.on_clipboard_trace(line);
+        }
         presenter.deliver(notices);
         if let Some(pointer) = pointer_change(&outputs) {
             listener.on_pointer_changed(pointer);
@@ -1210,7 +1526,366 @@ async fn active_session(
 
 #[cfg(test)]
 mod tests {
+    use ironrdp::cliprdr::pdu::{
+        Capabilities, ClipboardGeneralCapabilityFlags, ClipboardPdu, ClipboardProtocolVersion, FormatDataRequest,
+        FormatList, FormatListResponse,
+    };
+    use ironrdp::svc::SvcProcessor as _;
+
     use super::*;
+
+    /// What the session told the app about the clipboard.
+    #[derive(Default)]
+    struct Calls(Mutex<Vec<String>>);
+
+    impl Calls {
+        fn push(&self, call: impl Into<String>) {
+            self.0.lock().unwrap().push(call.into());
+        }
+    }
+
+    impl RdpListener for Calls {
+        fn on_connected(&self, _: u16, _: u16, _: u32) {}
+        fn on_desktop_resized(&self, _: u16, _: u16, _: u32) {}
+        fn on_region_updated(&self, _: u16, _: u16, _: u16, _: u16) {}
+        fn on_pointer_changed(&self, _: RdpPointer) {}
+        fn on_error(&self, _: String) {}
+        fn on_closed(&self, _: String, _: bool) {}
+        fn on_clipboard_ready(&self) {
+            self.push("ready");
+        }
+        fn on_clipboard_remote_changed(&self, has_text: bool) {
+            self.push(format!("remote copied, text {has_text}"));
+        }
+        fn on_clipboard_text(&self, text: String) {
+            self.push(format!("text: {text}"));
+        }
+        fn on_clipboard_text_requested(&self) {
+            self.push("text asked for");
+        }
+        fn on_notice(&self, message: String) {
+            self.push(format!("notice: {message}"));
+        }
+        fn on_clipboard_trace(&self, _: String) {}
+    }
+
+    /// This side's end of the clipboard channel, as the session runs it,
+    /// with the test playing the remote desktop.
+    struct Channel {
+        cliprdr: BoundedCliprdr,
+        events: mpsc::UnboundedReceiver<ClipboardEvent>,
+        sync: ClipboardSync,
+        calls: Arc<Calls>,
+        listener: Arc<dyn RdpListener>,
+        work: mpsc::UnboundedSender<Work>,
+        _work_results: mpsc::UnboundedReceiver<Work>,
+    }
+
+    const TEXT: u32 = 13;
+
+    fn text_list() -> ClipboardPdu<'static> {
+        let formats = [ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)];
+        ClipboardPdu::FormatList(FormatList::new_unicode(&formats, true).unwrap())
+    }
+
+    fn asks_for(format: u32) -> ClipboardPdu<'static> {
+        ClipboardPdu::FormatDataRequest(FormatDataRequest {
+            format: ClipboardFormatId::new(format),
+        })
+    }
+
+    const TAKEN: ClipboardPdu<'static> = ClipboardPdu::FormatListResponse(FormatListResponse::Ok);
+    const REFUSED: ClipboardPdu<'static> = ClipboardPdu::FormatListResponse(FormatListResponse::Fail);
+
+    impl Channel {
+        fn new() -> Self {
+            let (events_tx, events) = mpsc::unbounded_channel();
+            let (work, work_results) = mpsc::unbounded_channel();
+            let calls = Arc::new(Calls::default());
+            Self {
+                cliprdr: BoundedCliprdr::new(ClipboardBackend::new(events_tx)),
+                events,
+                sync: ClipboardSync::default(),
+                listener: calls.clone(),
+                calls,
+                work,
+                _work_results: work_results,
+            }
+        }
+
+        /// What this side sent, a word or two per message.
+        fn names(messages: Vec<SvcMessage>) -> Vec<String> {
+            messages
+                .iter()
+                .map(|message| {
+                    let bytes = message.encode_unframed_pdu().unwrap();
+                    match ironrdp::core::decode::<ClipboardPdu<'_>>(&bytes).unwrap() {
+                        ClipboardPdu::Capabilities(_) => "capabilities".to_owned(),
+                        ClipboardPdu::TemporaryDirectory(_) => "temporary directory".to_owned(),
+                        ClipboardPdu::FormatList(list) => {
+                            let formats = list.get_formats(true).unwrap();
+                            format!("list {:?}", formats.iter().map(|format| format.id().value()).collect::<Vec<_>>())
+                        }
+                        ClipboardPdu::FormatListResponse(FormatListResponse::Ok) => "list taken".to_owned(),
+                        ClipboardPdu::FormatDataRequest(request) => format!("asks for {}", request.format.value()),
+                        ClipboardPdu::FormatDataResponse(response) if response.is_error() => "refusal".to_owned(),
+                        ClipboardPdu::FormatDataResponse(response) => {
+                            format!("text: {}", response.to_unicode_string().unwrap())
+                        }
+                        other => format!("{other:?}"),
+                    }
+                })
+                .collect()
+        }
+
+        /// The remote sends `pdu`. Returns what this side sends in answer.
+        fn remote(&mut self, pdu: ClipboardPdu<'_>) -> Vec<String> {
+            let bytes = ironrdp::core::encode_vec(&pdu).unwrap();
+            let mut sent = self.cliprdr.process(&bytes).unwrap();
+            while let Ok(event) = self.events.try_recv() {
+                sent.extend(self.sync.handle(event, &mut self.cliprdr.0, &self.listener, &self.work));
+            }
+            Self::names(sent)
+        }
+
+        /// Something the session does on its own account. Returns what it sends.
+        fn session(
+            &mut self,
+            act: impl FnOnce(&mut ClipboardSync, &mut CliprdrClient) -> Vec<SvcMessage>,
+        ) -> Vec<String> {
+            Self::names(act(&mut self.sync, &mut self.cliprdr.0))
+        }
+
+        fn offer_text(&mut self) -> Vec<String> {
+            let work = self.work.clone();
+            self.session(|sync, channel| sync.offer(channel, true, Vec::new(), &work))
+        }
+
+        /// The log's lines since the last look.
+        fn log(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.sync.trace)
+        }
+
+        /// What the app was told since the last look.
+        fn told(&self) -> Vec<String> {
+            std::mem::take(&mut *self.calls.0.lock().unwrap())
+        }
+
+        /// How long until the announcement is repeated, in seconds, rounded.
+        fn again_in(&self) -> Option<u64> {
+            let wait = self.sync.announce_at?.saturating_duration_since(Instant::now());
+            Some((wait.as_secs_f64()).round() as u64)
+        }
+
+        /// The remote's opening: its capabilities, then "ready". Returns
+        /// what this side sends: its own, and its first list.
+        fn begin(&mut self) -> Vec<String> {
+            let flags = ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES;
+            let capabilities = Capabilities::new(ClipboardProtocolVersion::V2, flags);
+            assert!(self.remote(ClipboardPdu::Capabilities(capabilities)).is_empty());
+            self.remote(ClipboardPdu::MonitorReady)
+        }
+
+        /// A channel with its handshake done.
+        fn open() -> Self {
+            let mut channel = Self::new();
+            channel.begin();
+            channel.remote(TAKEN);
+            assert_eq!(channel.told(), ["ready"]);
+            channel.log();
+            channel
+        }
+    }
+
+    const FIRST_LIST: [&str; 3] = ["capabilities", "temporary directory", "list []"];
+
+    #[test]
+    fn the_channel_opens_once_the_remote_takes_the_first_list() {
+        let mut channel = Channel::new();
+        assert_eq!(channel.begin(), FIRST_LIST);
+        assert!(!channel.sync.ready);
+        assert!(channel.told().is_empty());
+        assert!(channel.remote(TAKEN).is_empty());
+        assert!(channel.sync.ready);
+        assert_eq!(channel.told(), ["ready"]);
+        assert_eq!(channel.again_in(), None);
+    }
+
+    #[test]
+    fn a_refused_list_is_repeated_more_and_more_slowly() {
+        let secs = |refusals, open| announce_again_after(refusals, open).map(|wait| wait.as_secs());
+        let offer: Vec<_> = (1..=6).map(|refusals| secs(refusals, true)).collect();
+        assert_eq!(offer, [Some(1), Some(2), Some(4), Some(8), Some(16), None], "an offer is given up in the end");
+        // The first list never is: without it there is no clipboard.
+        let first: Vec<_> = (1..=7).map(|refusals| secs(refusals, false)).collect();
+        assert_eq!(first, [Some(1), Some(2), Some(4), Some(8), Some(16), Some(30), Some(30)]);
+        assert_eq!(secs(10_000, false), Some(30));
+    }
+
+    /// A remote desktop that is not ready for the clipboard when the
+    /// session starts refuses the first list. Left at that, the channel
+    /// would never open and nothing could be copied either way for as long
+    /// as the session lasts.
+    #[test]
+    fn a_refused_first_list_is_sent_again_until_the_channel_opens() {
+        let mut channel = Channel::new();
+        channel.begin();
+        // Copied on the Mac meanwhile: kept for when the channel is open.
+        assert!(channel.offer_text().is_empty());
+
+        assert!(channel.remote(REFUSED).is_empty());
+        assert!(!channel.sync.ready);
+        assert_eq!(channel.again_in(), Some(1));
+        assert_eq!(channel.session(ClipboardSync::announce_again), FIRST_LIST);
+        assert_eq!(channel.again_in(), None, "one repeat per refusal");
+        assert!(channel.remote(REFUSED).is_empty());
+        assert_eq!(channel.again_in(), Some(2));
+        // However often: the first list is not given up.
+        for _ in 0..20 {
+            assert_eq!(channel.session(ClipboardSync::announce_again), FIRST_LIST);
+            channel.remote(REFUSED);
+        }
+        assert_eq!(channel.again_in(), Some(30));
+        assert!(channel.told().is_empty(), "nothing to tell the user: {:?}", channel.told());
+
+        assert_eq!(channel.session(ClipboardSync::announce_again), FIRST_LIST);
+        // Taken at last: the channel opens and the Mac's text is announced.
+        assert_eq!(channel.remote(TAKEN), ["list [13]"]);
+        assert!(channel.sync.ready);
+        assert_eq!(channel.told(), ["ready"]);
+        assert_eq!(channel.again_in(), None);
+    }
+
+    /// The remote may refuse a list it cannot take at that moment. The
+    /// Mac's clipboard has not changed, so nothing else would announce it
+    /// again: a paste on the remote would get what was there before.
+    #[test]
+    fn a_refused_offer_is_announced_again() {
+        let mut channel = Channel::open();
+        assert_eq!(channel.offer_text(), ["list [13]"]);
+        assert!(channel.remote(REFUSED).is_empty());
+        assert_eq!(channel.again_in(), Some(1));
+        assert_eq!(channel.session(ClipboardSync::announce_again), ["list [13]"]);
+        // Taken this time: that is the end of it.
+        assert!(channel.remote(TAKEN).is_empty());
+        assert_eq!(channel.again_in(), None);
+        assert_eq!(channel.sync.refusals, 0);
+        // And the text is the remote's to paste.
+        assert!(channel.remote(asks_for(TEXT)).is_empty());
+        assert_eq!(channel.told(), ["text asked for"]);
+    }
+
+    #[test]
+    fn an_offer_refused_time_and_again_is_given_up_and_the_user_told() {
+        let mut channel = Channel::open();
+        channel.offer_text();
+        for refusal in 1..=5 {
+            channel.remote(REFUSED);
+            assert!(channel.again_in().is_some(), "after refusal {refusal}");
+            assert_eq!(channel.session(ClipboardSync::announce_again), ["list [13]"]);
+        }
+        assert!(channel.told().is_empty());
+        channel.remote(REFUSED);
+        assert_eq!(channel.again_in(), None);
+        let told = channel.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("notice: The remote desktop is not taking"), "{told:?}");
+
+        // The next copy on the Mac starts afresh.
+        assert_eq!(channel.offer_text(), ["list [13]"]);
+        channel.remote(REFUSED);
+        assert_eq!(channel.again_in(), Some(1));
+    }
+
+    #[test]
+    fn a_copy_on_the_remote_ends_the_repeating() {
+        let mut channel = Channel::open();
+        channel.offer_text();
+        channel.remote(REFUSED);
+        assert!(channel.again_in().is_some());
+        assert_eq!(channel.remote(text_list()), ["list taken"]);
+        assert_eq!(channel.again_in(), None, "the clipboard is the remote's now");
+    }
+
+    /// A remote desktop whose clipboard starts over (its helper was
+    /// restarted) asks for the list again. It is to get what stands, not
+    /// an empty list that takes the Mac's offer back.
+    #[test]
+    fn a_remote_that_starts_over_is_told_what_stands() {
+        let mut channel = Channel::open();
+        channel.offer_text();
+        channel.remote(TAKEN);
+        assert_eq!(channel.remote(ClipboardPdu::MonitorReady), ["list [13]"]);
+        assert!(channel.sync.text_offered);
+    }
+
+    /// The log is for finding out why a paste did not arrive. It says what
+    /// happened, in order, and nothing of what was copied: no text, no
+    /// length.
+    #[test]
+    fn the_log_says_what_happened_and_nothing_of_what_was_copied() {
+        let mut channel = Channel::new();
+        channel.begin();
+        assert_eq!(
+            channel.log(),
+            ["channel: the remote is ready; sending capabilities and this side's list", "announced: nothing"]
+        );
+        channel.remote(TAKEN);
+        assert_eq!(channel.log(), ["channel: open", "remote: took the list"]);
+
+        // The Mac to the remote.
+        channel.offer_text();
+        channel.remote(TAKEN);
+        assert_eq!(channel.log(), ["offer: text", "announced: text", "remote: took the list"]);
+        channel.remote(asks_for(TEXT));
+        let answer = channel.session(|sync, channel| sync.provide_text(channel, Some("s3cret pässword".into())));
+        assert_eq!(answer, ["text: s3cret pässword"]);
+        assert_eq!(channel.log(), ["remote: asks for the text; asking the app", "app: handed the text over"]);
+        channel.remote(asks_for(TEXT));
+        assert_eq!(channel.session(|sync, channel| sync.provide_text(channel, None)), ["refusal"]);
+        assert_eq!(channel.log(), ["remote: asks for the text; asking the app", "app: has no text to give; refused"]);
+        assert_eq!(channel.remote(asks_for(2)), ["refusal"]);
+        assert_eq!(channel.log(), ["remote: asks for format 2; refused, only text (format 13) is on offer"]);
+        assert!(channel.session(|sync, channel| sync.provide_text(channel, Some("unasked".into()))).is_empty());
+        assert_eq!(channel.log(), ["app: an answer nobody is waiting for; dropped"]);
+
+        // A list the remote refuses, and the repeat.
+        channel.offer_text();
+        channel.remote(REFUSED);
+        channel.session(ClipboardSync::announce_again);
+        assert_eq!(
+            channel.log(),
+            [
+                "offer: text",
+                "announced: text",
+                "remote: refused the list (1 in a row); announcing again in 1 s",
+                "announcing again",
+                "announced: text",
+            ]
+        );
+
+        // The remote to the Mac.
+        channel.remote(text_list());
+        assert_eq!(channel.log(), ["remote: copied, formats [13], text among them"]);
+        assert_eq!(channel.session(ClipboardSync::fetch_text), ["asks for 13"]);
+        let text = FormatDataResponse::new_unicode_string("remote words");
+        channel.remote(ClipboardPdu::FormatDataResponse(text));
+        assert_eq!(channel.log(), ["fetch: asking the remote for its text", "remote: sent its text"]);
+        // What the Mac offered before no longer stands.
+        assert_eq!(channel.remote(asks_for(TEXT)), ["refusal"]);
+        assert_eq!(channel.log(), ["remote: asks for format 13; refused, no text is on offer"]);
+
+        channel.session(|sync, channel| {
+            let work = mpsc::unbounded_channel().0;
+            sync.offer(channel, false, Vec::new(), &work)
+        });
+        assert_eq!(channel.log(), ["offer: nothing", "announced: nothing"]);
+
+        assert_eq!(
+            channel.told(),
+            ["ready", "text asked for", "text asked for", "remote copied, text true", "text: remote words"]
+        );
+    }
 
     fn decoded(width: u16, height: u16, hotspot: (u16, u16), bytes: usize) -> DecodedPointer {
         DecodedPointer {

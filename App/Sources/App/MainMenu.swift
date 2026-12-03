@@ -126,8 +126,9 @@ enum MainMenu {
         NSApp.mainMenu = main
     }
 
-    /// Switches for every RDP connection. Resolution applies at once; the
-    /// other two when a session connects.
+    /// Switches for every RDP connection. Resolution and the shortcuts
+    /// apply at once; fast graphics and the clipboard when a session
+    /// connects.
     private static func remoteDesktopMenu() -> NSMenu {
         let menu = NSMenu(title: "Remote Desktop")
         let items: [(String, String, String)] = [
@@ -137,6 +138,9 @@ enum MainMenu {
              "H.264 and RemoteFX when the host offers them. Switch off for a host that misbehaves; applies when connecting."),
             ("Share Clipboard", RdpPreferences.clipboardKey,
              "Copy and paste text, and paste files from this Mac, in remote desktops. Applies when connecting."),
+            ("⌘C, ⌘X, ⌘V, ⌘A, ⌘Z as Control Shortcuts", RdpPreferences.macShortcutsKey,
+             "Copy, cut, paste, select all and undo with ⌘ reach the remote desktop as Ctrl+C, X, V, A and Z. "
+                + "Off sends them with the Windows key, like every other ⌘ shortcut."),
         ]
         for (title, key, help) in items {
             let item = menu.addItem(withTitle: title, action: #selector(AppDelegate.toggleRemoteDesktopPreference(_:)),
@@ -144,6 +148,11 @@ enum MainMenu {
             item.representedObject = key
             item.toolTip = help
         }
+        menu.addItem(.separator())
+        let log = menu.addItem(withTitle: "Show Clipboard Log", action: #selector(AppDelegate.showClipboardLog(_:)),
+                               keyEquivalent: "")
+        log.toolTip = "What was announced, asked for and handed over between this Mac's clipboard and remote desktops, "
+            + "with times. Never what was copied."
         return menu
     }
 

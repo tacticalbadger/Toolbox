@@ -92,8 +92,11 @@ pub(crate) enum ClipboardEvent {
     /// first format list.
     FormatListWanted,
     Ready,
-    /// The remote clipboard changed.
-    RemoteCopied { has_text: bool },
+    /// The remote took (true) or refused the list this side last sent.
+    ListAnswered(bool),
+    /// The remote clipboard changed. `formats` are the numbers of the first
+    /// few formats it announced, for the log.
+    RemoteCopied { has_text: bool, formats: Vec<u32> },
     /// The remote wants our clipboard in this format.
     DataRequested(ClipboardFormatId),
     /// Text we asked the remote for; `None` when it had none to give.
@@ -151,9 +154,15 @@ impl CliprdrBackend for ClipboardBackend {
 
     fn on_process_negotiated_capabilities(&mut self, _capabilities: ClipboardGeneralCapabilityFlags) {}
 
+    fn on_format_list_response(&mut self, ok: bool) {
+        self.send(ClipboardEvent::ListAnswered(ok));
+    }
+
     fn on_remote_copy(&mut self, available_formats: &[ClipboardFormat]) {
         let has_text = available_formats.iter().any(|format| format.id() == ClipboardFormatId::CF_UNICODETEXT);
-        self.send(ClipboardEvent::RemoteCopied { has_text });
+        // Numbers only: a format's name is whatever the remote says it is.
+        let formats = available_formats.iter().take(16).map(|format| format.id().value()).collect();
+        self.send(ClipboardEvent::RemoteCopied { has_text, formats });
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {

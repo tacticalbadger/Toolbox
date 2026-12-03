@@ -73,6 +73,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         RdpPreferences.toggle(key)
     }
 
+    /// View ▸ Remote Desktop ▸ Show Clipboard Log: the file in the Finder,
+    /// or its folder while nothing has been logged yet.
+    @objc func showClipboardLog(_ sender: Any?) {
+        ClipboardLog.flush()
+        let url = ClipboardLog.url
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            let folder = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(folder)
+        }
+    }
+
     /// `Toolbox --connect <name or id>` opens that connection on launch;
     /// `--files <name or id>` opens its SFTP browser.
     private func openConnectionFromArguments(in controller: WorkspaceWindowController) {
@@ -208,6 +222,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 PointerCheck.run()
             }
         }
+        // Testing aid: after 4 s, press ⌘ shortcuts in a remote desktop and
+        // log what became of them (see RdpKeysCheck).
+        if args.contains("--demo-rdp-keys") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                RdpKeysCheck.run()
+            }
+        }
         // Testing aid: split the focused pane shortly after launch, which
         // resizes what is in it.
         if args.contains("--demo-split") {
@@ -234,6 +255,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if let index = args.firstIndex(of: "--edit-provider"), index + 1 < args.count {
             let wanted = args[index + 1]
             controller.editProvider(wanted == "new" ? nil : AppModel.shared.providers.first { $0.id == wanted || $0.name == wanted })
+        }
+        if let index = args.firstIndex(of: "--edit-credential"), index + 1 < args.count {
+            let wanted = args[index + 1]
+            controller.editCredential(wanted == "new" ? nil : AppModel.shared.credentials.first { $0.id == wanted || $0.name == wanted })
+        }
+        // Testing aid: `--demo-secrets <connection|credential|provider>`
+        // puts a password of each kind the user can type in into the vault
+        // (a connection's own, a credential's with a key passphrase, the
+        // fixture provider's bind account), then opens the editor named.
+        // With `-demoShowSecrets YES` the fields show what is stored, as
+        // the eye would. For a run against a test store only: it writes to
+        // the store and the vault.
+        if let index = args.firstIndex(of: "--demo-secrets"), index + 1 < args.count {
+            let editor = args[index + 1]
+            Task { @MainActor in
+                guard !AppModel.shared.usesDefaultStore else {
+                    NSLog("--demo-secrets: ignored, this is not a run against a test store")
+                    return
+                }
+                do {
+                    let connection = try await AppModel.shared.save(
+                        Connection(id: "stored-local", name: "Stored password (fixture)", kind: .rdp, host: "127.0.0.1",
+                                   port: 3390, username: "demo", auth: .storedPassword, folder: nil, tags: [], source: nil),
+                        storedPassword: "fixture-password")
+                    let credential = try await AppModel.shared.saveCredential(
+                        Credential(id: "vault-fixture", name: "Vault login (fixture)", username: "CORP\\jdoe", kind: .vault,
+                                   folder: nil, hasPrivateKey: false, tags: [], source: nil),
+                        secret: Secret(password: "fixture-password", privateKey: nil, passphrase: "fixture-passphrase"))
+                    let bind = ProviderRole.bind.managedId(provider: "ad-fake")
+                    try await VaultManager.shared.unlockedVault().setSecret(
+                        id: bind, secret: Secret(password: "fixture-bind-password", privateKey: nil, passphrase: nil))
+                    NSLog("demo-secrets: stored for \(connection.id), \(credential.id) and \(bind)")
+                    switch editor {
+                    case "connection": controller.edit(connection)
+                    case "credential": controller.editCredential(credential)
+                    case "provider": controller.editProvider(AppModel.shared.provider("ad-fake"))
+                    default: NSLog("--demo-secrets: no editor called \(editor)")
+                    }
+                } catch {
+                    NSLog("demo-secrets: failed: \(describe(error))")
+                }
+            }
         }
         // Testing aid: exercise a provider-owned account's save and removal.
         if let index = args.firstIndex(of: "--demo-provider-account"), index + 1 < args.count,

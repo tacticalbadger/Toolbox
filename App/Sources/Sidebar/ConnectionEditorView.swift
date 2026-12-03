@@ -78,6 +78,9 @@ struct ConnectionDraft {
     var credentialId: String?
     /// Password typed for "Username and password"; blank keeps the stored one.
     var password = ""
+    /// The connection has a password of its own in the vault as the editor
+    /// opens.
+    var hasStoredPassword = false
     var keyPath = ""
     var agentSocket = ""
     var tags: [String] = []
@@ -111,6 +114,7 @@ struct ConnectionDraft {
             self.credentialId = credentialId
         case .storedPassword:
             authMethod = .stored
+            hasStoredPassword = true
         case .folderCredential:
             authMethod = .folder
         }
@@ -238,10 +242,10 @@ struct ConnectionEditorView: View {
                                 .foregroundStyle(.secondary)
                         }
                     case .stored:
-                        SecureField("Password", text: $draft.password)
-                        Text(draft.id.isEmpty
-                             ? "Kept encrypted in the vault, just for this connection."
-                             : "Leave blank to keep the stored password.")
+                        SecretField(title: "Password", text: $draft.password, stored: storedPassword)
+                        Text(draft.hasStoredPassword
+                             ? "Leave blank to keep the stored password. The eye shows it, and asks for Touch ID first."
+                             : "Kept encrypted in the vault, just for this connection.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     case .folder:
@@ -312,6 +316,14 @@ struct ConnectionEditorView: View {
             return
         }
         onSave(draft.connection(), draft.storedPassword())
+    }
+
+    /// How the password field gets at the password in the vault, for a
+    /// connection that has one there.
+    private var storedPassword: (() async throws -> String?)? {
+        guard draft.hasStoredPassword else { return nil }
+        let id = draft.id, name = draft.name
+        return { try await VaultManager.shared.secretToShow(id: id, what: "the password of “\(name)”")?.password }
     }
 
     private func chooseKey() {

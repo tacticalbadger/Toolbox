@@ -311,13 +311,23 @@ struct ProviderEditorView: View {
                 CredentialPicker(title: "Credential", credentials: model.credentials, selection: binding.credentialId)
             case .specify:
                 TextField("Username", text: binding.username, prompt: Text("DOMAIN\\user or user@domain"))
-                SecureField("Password", text: binding.password,
-                            prompt: Text(draft[role].hasStored ? "Leave blank to keep the stored password" : ""))
-                Text("Kept encrypted in the vault as a credential inside this provider's folder.")
+                SecretField(title: "Password", text: binding.password, stored: storedPassword(role))
+                Text(draft[role].hasStored
+                     ? "Leave blank to keep the stored password. The eye shows it, and asks for Touch ID first."
+                     : "Kept encrypted in the vault as a credential inside this provider's folder.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// How a role's password field gets at the password in the vault, for
+    /// an account that was typed into the provider before.
+    private func storedPassword(_ role: ProviderRole) -> (() async throws -> String?)? {
+        guard draft[role].hasStored, !draft.id.isEmpty else { return nil }
+        let id = role.managedId(provider: draft.id)
+        let account = "\(draft.name) \(role.accountLabel)"
+        return { try await VaultManager.shared.secretToShow(id: id, what: "the password of the \(account)")?.password }
     }
 
     private func save(syncNow: Bool) {

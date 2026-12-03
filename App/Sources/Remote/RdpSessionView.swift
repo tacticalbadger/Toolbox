@@ -13,16 +13,22 @@ enum RdpPreferences {
     static let fastGraphicsKey = "rdpFastGraphics"
     /// Share the clipboard with remote desktops.
     static let clipboardKey = "rdpShareClipboard"
+    /// ⌘C, ⌘X, ⌘V, ⌘A and ⌘Z reach the remote desktop as the same keys
+    /// with Control, which is what they are there. Off sends them with the
+    /// Windows key, like every other ⌘ shortcut.
+    static let macShortcutsKey = "rdpMacShortcuts"
 
     static let didChange = Notification.Name("RdpPreferencesDidChange")
 
     static func registerDefaults() {
-        UserDefaults.standard.register(defaults: [retinaKey: true, fastGraphicsKey: true, clipboardKey: true])
+        UserDefaults.standard.register(defaults: [retinaKey: true, fastGraphicsKey: true, clipboardKey: true,
+                                                  macShortcutsKey: true])
     }
 
     static var retina: Bool { UserDefaults.standard.bool(forKey: retinaKey) }
     static var fastGraphics: Bool { UserDefaults.standard.bool(forKey: fastGraphicsKey) }
     static var shareClipboard: Bool { UserDefaults.standard.bool(forKey: clipboardKey) }
+    static var macShortcuts: Bool { UserDefaults.standard.bool(forKey: macShortcutsKey) }
 
     static func toggle(_ key: String) {
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: key), forKey: key)
@@ -83,6 +89,10 @@ final class RdpSessionView: NSView, PaneContent {
     /// The remote copied text while this pane did not have the keyboard.
     private var remoteTextWaiting = false
     private var pasteboardTimer: Timer?
+    /// Whether the pane had the keyboard when it was last looked at.
+    private var hadKeyboard = false
+    /// The number this session's lines carry in the clipboard's log.
+    private var logSession = 0
 
     // MARK: PaneContent
 
@@ -236,11 +246,13 @@ final class RdpSessionView: NSView, PaneContent {
     }
 
     func terminate() {
+        if session != nil { log("session: closed here") }
         terminated = true
         pendingResize?.cancel()
         pasteboardTimer?.invalidate()
         pasteboardTimer = nil
         clipboardReady = false
+        hadKeyboard = false
         bridge?.detach()
         bridge = nil
         session?.close()
@@ -252,10 +264,12 @@ final class RdpSessionView: NSView, PaneContent {
     private func connect() {
         let (width, height) = pixelSize()
         lastRequestedSize = (width, height)
-        let bridge = RdpBridge(owner: self)
+        logSession = ClipboardLog.newSession()
+        let bridge = RdpBridge(owner: self, logSession: logSession)
         self.bridge = bridge
         remotePointer = .default
         usesFastGraphics = RdpPreferences.fastGraphics
+        log("session: connecting, clipboard sharing \(RdpPreferences.shareClipboard ? "on" : "off")")
         let config = RdpConfig(
             host: connection.host,
             port: connection.port,
@@ -397,10 +411,12 @@ final class RdpSessionView: NSView, PaneContent {
     }
 
     func handleClosed(_ reason: String, clean: Bool) {
+        log("session: ended\(clean ? "" : " with an error")")
         remotePointer = .default
         isLive = false
         session = nil
         clipboardReady = false
+        hadKeyboard = false
         pasteboardTimer?.invalidate()
         pasteboardTimer = nil
         guard !terminated else { return }
@@ -452,6 +468,7 @@ final class RdpSessionView: NSView, PaneContent {
         return "live=\(isLive) desktop=\(frameWidth)x\(frameHeight) surface=\(shown) "
             + "waiting=\(incomingSurface != nil) asked=\(lastRequestedSize.0)x\(lastRequestedSize.1) "
             + "clipboardReady=\(clipboardReady) offered=\(offeredChangeCount != nil) "
+            + "keyboard=\(hasKeyboard) log=s\(logSession) "
             + "fastGraphics=\(usesFastGraphics) scale=\(scalePercent())% \(pointerDescription)"
     }
 
@@ -495,8 +512,30 @@ final class RdpSessionView: NSView, PaneContent {
         return NSApp.isActive && window.isKeyWindow && window.firstResponder === self
     }
 
+    /// Why this pane does not have the keyboard, for the clipboard's log.
+    private var keyboardIsElsewhere: String {
+        if !NSApp.isActive { return "another app is in front" }
+        if window?.isKeyWindow != true { return "another window or tab has it" }
+        return "something else in this window has it"
+    }
+
+    /// A line for the clipboard's log (see `ClipboardLog` for what may go
+    /// in one).
+    private func log(_ line: String) {
+        ClipboardLog.write(logSession, line)
+    }
+
     private func keyboardFocusChanged() {
-        let watch = hasKeyboard && clipboardReady && RdpPreferences.shareClipboard && session != nil
+        let has = hasKeyboard
+        if has != hadKeyboard {
+            hadKeyboard = has
+            // Keys that are down when the keyboard goes elsewhere come up
+            // where this pane does not see it; the remote would keep them
+            // down.
+            if !has { session?.releaseKeys() }
+            if isLive { log(has ? "keyboard: in this pane" : "keyboard: elsewhere (\(keyboardIsElsewhere))") }
+        }
+        let watch = has && clipboardReady && RdpPreferences.shareClipboard && session != nil
         if watch {
             syncClipboard()
             if pasteboardTimer == nil {
@@ -527,9 +566,12 @@ final class RdpSessionView: NSView, PaneContent {
                                               options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
             let hasText = pasteboard.availableType(from: [.string]) != nil
             offeredChangeCount = (hasText || !urls.isEmpty) ? pasteboard.changeCount : nil
+            let what = urls.isEmpty ? (hasText ? "text" : "nothing to share") : "\(urls.count) files or folders"
+            log("mac clipboard: change \(pasteboard.changeCount) holds \(what); offering it")
             session.clipboardOffer(hasText: hasText, files: urls.prefix(5000).map(\.path))
         } else if remoteTextWaiting {
             remoteTextWaiting = false
+            log("mac clipboard: unchanged; fetching what the remote copied meanwhile")
             session.clipboardFetchText()
         }
     }
@@ -537,6 +579,7 @@ final class RdpSessionView: NSView, PaneContent {
     func handleClipboardReady() {
         clipboardReady = true
         seenChangeCount = -1
+        log("pane: the channel is open; keyboard \(hasKeyboard ? "in this pane" : "elsewhere (\(keyboardIsElsewhere))")")
         keyboardFocusChanged()
     }
 
@@ -546,8 +589,17 @@ final class RdpSessionView: NSView, PaneContent {
     func handleClipboardTextRequested() {
         let pasteboard = NSPasteboard.general
         var text: String?
-        if RdpPreferences.shareClipboard, let offered = offeredChangeCount, pasteboard.changeCount == offered {
+        if !RdpPreferences.shareClipboard {
+            log("paste on the remote: refused, sharing is switched off")
+        } else if let offered = offeredChangeCount, pasteboard.changeCount == offered {
             text = pasteboard.string(forType: .string)
+            log(text == nil ? "paste on the remote: the Mac's clipboard holds no text after all"
+                            : "paste on the remote: handing the text over")
+        } else if let offered = offeredChangeCount {
+            log("paste on the remote: refused, the Mac's clipboard changed since it was offered "
+                + "(change \(offered) then, \(pasteboard.changeCount) now)")
+        } else {
+            log("paste on the remote: refused, nothing of the Mac's is on offer")
         }
         session?.clipboardProvideText(text: text)
     }
@@ -558,10 +610,12 @@ final class RdpSessionView: NSView, PaneContent {
         remoteTextWaiting = false
         guard hasText, RdpPreferences.shareClipboard else { return }
         if hasKeyboard {
+            log("copy on the remote: fetching its text")
             session?.clipboardFetchText()
         } else {
             // Fetched when the pane next has the keyboard, unless the Mac's
             // clipboard has changed by then.
+            log("copy on the remote: its text is fetched when the keyboard is back in this pane")
             remoteTextWaiting = true
         }
     }
@@ -574,6 +628,7 @@ final class RdpSessionView: NSView, PaneContent {
         // This pane's own doing: not something to announce back.
         seenChangeCount = pasteboard.changeCount
         offeredChangeCount = nil
+        log("copy on the remote: its text is on the Mac's clipboard now (change \(pasteboard.changeCount))")
     }
 
     // MARK: Pointer
@@ -719,9 +774,35 @@ final class RdpSessionView: NSView, PaneContent {
             return
         }
         let mask = modifierMask(for: event.keyCode)
-        let pressed = event.modifierFlags.contains(mask)
-        session.key(scancode: sc.code, extended: sc.extended, pressed: pressed)
+        if mask == .command {
+            commandChanged(event, session: session)
+        } else {
+            let pressed = event.modifierFlags.contains(mask)
+            session.key(scancode: sc.code, extended: sc.extended, pressed: pressed)
+        }
         modifierFlags = event.modifierFlags
+    }
+
+    /// ⌘ is the remote desktop's Windows key, but the session is told of
+    /// the key itself, not of a scancode: what the remote gets to see
+    /// depends on what ⌘ is then pressed with (see `commandKey` in the
+    /// core). With both ⌘ keys in play the event's flags say "command" for
+    /// as long as either is down, so which one this is about comes from the
+    /// bits the keyboard driver sets for the left and the right key.
+    private func commandChanged(_ event: NSEvent, session: RdpSession) {
+        let flags = event.modifierFlags
+        guard flags.contains(.command) else {
+            // Neither is down any more. Letting go of one that was not
+            // held is nothing.
+            session.commandKey(right: false, pressed: false)
+            session.commandKey(right: true, pressed: false)
+            return
+        }
+        let right = event.keyCode == 0x36
+        let (leftBit, rightBit): (UInt, UInt) = (0x08, 0x10) // NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK
+        let known = flags.rawValue & (leftBit | rightBit) != 0
+        let pressed = known ? flags.rawValue & (right ? rightBit : leftBit) != 0 : true
+        session.commandKey(right: right, pressed: pressed)
     }
 
     private func modifierMask(for keyCode: UInt16) -> NSEvent.ModifierFlags {
@@ -735,6 +816,15 @@ final class RdpSessionView: NSView, PaneContent {
         }
     }
 
+    /// ⌘ shortcuts the Mac keeps: the ones that manage panes, workspaces
+    /// and the app.
+    private static let macShortcuts: Set<String> = ["t", "w", "n", "d", "q", "r", "[", "]", ",", "h", "m"]
+    /// ⌘ shortcuts the remote desktop gets with Control in place of ⌘:
+    /// copy, cut, paste, select all and undo are Ctrl+C, X, V, A and Z
+    /// there, and ⌘ on its own is the Windows key (Windows+V is not a
+    /// paste).
+    private static let controlShortcuts: Set<String> = ["c", "x", "v", "a", "z"]
+
     /// Keeps ⌘-shortcuts for the remote session rather than the local menu,
     /// except the ones that manage panes and workspaces. Only while this
     /// pane has the keyboard: AppKit offers a key equivalent to every view
@@ -743,11 +833,25 @@ final class RdpSessionView: NSView, PaneContent {
     /// away from the sidebar's filter and every other field in its window.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard isLive, window?.firstResponder === self, event.modifierFlags.contains(.command) else { return false }
-        let reserved: Set<String> = ["t", "w", "n", "d", "q", "r", "[", "]", ",", "h", "m"]
-        if let chars = event.charactersIgnoringModifiers?.lowercased(), reserved.contains(chars) {
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if Self.macShortcuts.contains(key) {
+            // The remote is not to take ⌘ coming up again for a tap of its
+            // Windows key, which opens the Start menu.
+            session?.commandKeyUsed()
             return false
         }
+        if RdpPreferences.macShortcuts, Self.controlShortcuts.contains(key),
+           event.modifierFlags.intersection([.control, .option]).isEmpty,
+           let sc = MacKeyCodes.scancode(forKeyCode: event.keyCode) {
+            // The key that was pressed, with Control: where the letter sits
+            // is the remote keyboard layout's business, as for every key.
+            session?.controlShortcut(scancode: sc.code, extended: sc.extended)
+            log("keys: ⌘\(key.uppercased()) sent as Ctrl+\(key.uppercased())")
+            return true
+        }
         keyDown(with: event)
+        // AppKit delivers no key-up for a key pressed with ⌘.
+        keyUp(with: event)
         return true
     }
 }
@@ -766,9 +870,11 @@ final class RdpBridge: RdpListener, @unchecked Sendable {
     private var generation = 0
     /// The pointer's latest look, until the main thread has taken it.
     private var pendingPointer: RdpPointer?
+    private let logSession: Int
 
-    init(owner: RdpSessionView) {
+    init(owner: RdpSessionView, logSession: Int) {
         self.owner = owner
+        self.logSession = logSession
     }
 
     func detach() {
@@ -876,5 +982,11 @@ final class RdpBridge: RdpListener, @unchecked Sendable {
 
     func onNotice(message: String) {
         onMain { [self] in currentOwner()?.handleNotice(message) }
+    }
+
+    /// Straight to the log, from the session's thread: the log keeps the
+    /// order of the calls.
+    func onClipboardTrace(line: String) {
+        ClipboardLog.write(logSession, line)
     }
 }

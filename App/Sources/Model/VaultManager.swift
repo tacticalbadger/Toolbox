@@ -107,7 +107,27 @@ final class VaultManager {
         vault.lock()
     }
 
-    private func authenticate() async throws {
+    /// A stored secret that is going to be put on screen; `nil` when
+    /// nothing is stored under `id`. Using a secret takes one
+    /// authentication per launch, which opens the vault and leaves it
+    /// open. Reading one out takes one every time, also while the vault is
+    /// open: whoever sits down at an unattended Mac could otherwise read
+    /// every password, where before they could only connect with them.
+    /// `what` finishes the sentence in the system's dialog ("Toolbox is
+    /// trying to …"). With "Require Touch ID to Unlock Vault" switched off
+    /// there is nothing to ask here either.
+    func secretToShow(id: String, what: String) async throws -> Secret? {
+        let wasOpen = vault.isUnlocked()
+        let vault = try await unlockedVault()
+        // A vault opened just now has asked the same question already.
+        if wasOpen, requiresAuthentication {
+            try await authenticate(reason: "show \(what)")
+        }
+        guard vault.hasSecret(id: id) else { return nil }
+        return try vault.getSecret(id: id)
+    }
+
+    private func authenticate(reason: String = "unlock the Toolbox vault") async throws {
         let context = LAContext()
         context.localizedCancelTitle = "Cancel"
         var unavailable: NSError?
@@ -115,8 +135,7 @@ final class VaultManager {
             // Refuse rather than silently skipping the owner check.
             throw VaultError.unavailable(unavailable?.localizedDescription ?? "no login password or Touch ID is set up")
         }
-        let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication,
-                                                  localizedReason: "unlock the Toolbox vault")
+        let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
         if !ok { throw VaultError.cancelled }
     }
 

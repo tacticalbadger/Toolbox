@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ironrdp::server::KeyboardEvent;
 use toolbox_core::rdp_test_server::{self, TestServer, TestServerConfig, H264_PICTURE_SIZE};
 use toolbox_core::{RdpConfig, RdpListener, RdpMouseButton, RdpPointer, RdpSession};
 
@@ -24,6 +25,7 @@ struct Seen {
     clipboard_text: Mutex<Vec<String>>,
     text_requests: AtomicU32,
     notices: Mutex<Vec<String>>,
+    clipboard_trace: Mutex<Vec<String>>,
 }
 
 impl Seen {
@@ -79,6 +81,9 @@ impl RdpListener for Recorder {
     }
     fn on_notice(&self, message: String) {
         self.0.notices.lock().unwrap().push(message);
+    }
+    fn on_clipboard_trace(&self, line: String) {
+        self.0.clipboard_trace.lock().unwrap().push(line);
     }
 }
 
@@ -454,6 +459,97 @@ fn the_remote_pointer_reaches_the_app() {
     close(&session, &seen);
 }
 
+/// What the server saw of the keyboard, a word per event: `down e0 5b`.
+fn keys_seen(server: &TestServer) -> Vec<String> {
+    let name = |code: &u8, extended: &bool| format!("{}{code:02x}", if *extended { "e0 " } else { "" });
+    let observed = server.observed.lock().unwrap();
+    observed
+        .keys
+        .iter()
+        .map(|event| match event {
+            KeyboardEvent::Pressed { code, extended } => format!("down {}", name(code, extended)),
+            KeyboardEvent::Released { code, extended } => format!("up {}", name(code, extended)),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// The Mac's Command key is the remote desktop's Windows key, except where
+/// the app says otherwise: a shortcut that is the remote's with Control
+/// (⌘V arrives as Ctrl+V), or one the Mac keeps. The remote must see
+/// neither Windows+V nor a tap of the Windows key (its Start menu) for
+/// those.
+#[test]
+fn the_command_key_reaches_the_remote_as_meant() {
+    let (_rt, server) = start_server(TestServerConfig::default());
+    let (seen, session) = connect(config(server.addr, "secret"));
+    wait_until("connect", 20, || seen.connected.lock().unwrap().is_some());
+    const WIN: &str = "e0 5b";
+    // A plain key (A) after each case: once the server has seen it, it has
+    // seen everything sent before it.
+    let expect = |what: &str, keys: &[String]| {
+        session.key(0x1E, false, true);
+        session.key(0x1E, false, false);
+        wait_until(what, 10, || keys_seen(&server).last().is_some_and(|key| key == "up 1e"));
+        let mut wanted = keys.to_vec();
+        wanted.extend(["down 1e".to_owned(), "up 1e".to_owned()]);
+        assert_eq!(keys_seen(&server), wanted, "{what}");
+        server.observed.lock().unwrap().keys.clear();
+    };
+    let words = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+
+    // ⌘V as Ctrl+V: Control, V, and no Windows key at any point.
+    session.command_key(false, true);
+    session.control_shortcut(0x2F, false);
+    session.command_key(false, false);
+    expect("a Control shortcut", &words(&["down 1d", "down 2f", "up 2f", "up 1d"]));
+
+    // Command pressed and let go: a tap of the Windows key.
+    session.command_key(false, true);
+    session.command_key(false, false);
+    expect("Command alone", &[format!("down {WIN}"), format!("up {WIN}")]);
+
+    // ⌘R: Windows+R, the Windows key down before R and up after it.
+    session.command_key(false, true);
+    session.key(0x13, false, true);
+    session.key(0x13, false, false);
+    session.command_key(false, false);
+    expect("a Windows shortcut", &[format!("down {WIN}"), "down 13".into(), "up 13".into(), format!("up {WIN}")]);
+
+    // A shortcut the Mac kept: the remote sees nothing of it.
+    session.command_key(false, true);
+    session.command_key_used();
+    session.command_key(false, false);
+    expect("a shortcut of the Mac's own", &[]);
+
+    // A click with Command held has the Windows key down around it.
+    session.command_key(false, true);
+    session.mouse_button(RdpMouseButton::Left, true);
+    session.mouse_button(RdpMouseButton::Left, false);
+    session.command_key(false, false);
+    expect("a click with Command", &[format!("down {WIN}"), format!("up {WIN}")]);
+
+    // The keyboard goes elsewhere with keys down: the remote lets go of
+    // them all, and Command's release, seen late, is nothing.
+    session.key(0x2A, false, true); // Shift
+    session.command_key(false, true);
+    session.key(0x13, false, true);
+    wait_until("keys held", 10, || keys_seen(&server).len() == 3);
+    assert_eq!(keys_seen(&server), ["down 2a".to_owned(), format!("down {WIN}"), "down 13".to_owned()]);
+    server.observed.lock().unwrap().keys.clear();
+    session.release_keys();
+    session.command_key(false, false);
+    session.key(0x1E, false, true);
+    session.key(0x1E, false, false);
+    wait_until("keys let go", 10, || keys_seen(&server).last().is_some_and(|key| key == "up 1e"));
+    let mut released = keys_seen(&server);
+    released.truncate(released.len() - 2);
+    released.sort();
+    assert_eq!(released, ["up 13".to_owned(), "up 2a".to_owned(), format!("up {WIN}")]);
+
+    close(&session, &seen);
+}
+
 fn clipboard_session(server: &TestServer) -> (Arc<Seen>, Arc<RdpSession>) {
     let mut cfg = config(server.addr, "secret");
     cfg.clipboard = true;
@@ -523,6 +619,18 @@ fn clipboard_text_goes_both_ways() {
     wait_until("refused after remote copy", 10, || answers().len() == 4);
     assert_eq!(answers()[3], None);
     assert_eq!(seen.text_requests.load(SeqCst), 2);
+
+    // The app is given a log of all this: what happened, in order, and
+    // nothing of what was copied on either side.
+    let log = seen.clipboard_trace.lock().unwrap().clone();
+    let position = |line: &str| log.iter().position(|logged| logged == line).unwrap_or_else(|| panic!("{line}: {log:?}"));
+    assert!(position("channel: open") < position("offer: text"));
+    assert!(position("offer: text") < position("remote: asks for the text; asking the app"));
+    assert!(position("app: handed the text over") < position("app: has no text to give; refused"));
+    assert!(position("remote: copied, formats [13], text among them") < position("remote: sent its text"));
+    for copied in ["héllo", "wörld", "unasked", "from the remote", "line two", "remote again"] {
+        assert!(log.iter().all(|line| !line.contains(copied)), "{copied} is in the log: {log:?}");
+    }
 
     close(&session, &seen);
 }

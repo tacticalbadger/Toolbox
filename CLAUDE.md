@@ -44,7 +44,8 @@ directly and do not create feature branches unless they ask. The old
   git-pinned: session loop, one thread per session), `rdp_surface.rs` (the
   IOSurface a session paints into), `rdp_h264.rs` (H.264 through
   VideoToolbox for the graphics pipeline), `rdp_clipboard.rs` (CLIPRDR
-  backend, file lists, file ranges), `vault.rs` (XChaCha20-Poly1305),
+  backend, file lists, file ranges), `rdp_keys.rs` (what the Mac's ⌘ key
+  comes to on the remote), `vault.rs` (XChaCha20-Poly1305),
   `onepassword.rs` (`op` subprocess), `ad.rs` (ldap3), `ftp.rs` (FTP /
   explicit FTPS via suppaftp), `store.rs` (connections/credentials/
   providers/folders JSON document), `error.rs`. Test servers behind the
@@ -60,13 +61,16 @@ directly and do not create feature branches unless they ask. The old
   `Workspace/` (window = workspace tab, `PaneContainerViewController`,
   `PaneView`, `PaneLayout`), `Terminal/` (SwiftTerm: `TerminalSessionView`
   for SSH, `LocalTerminalView` for a shell on this Mac), `Remote/` (RDP via
-  IOSurface layer plus clipboard sharing, VNC via RoyalVNCKit), `Files/`
+  IOSurface layer plus clipboard sharing, `ClipboardLog.swift`: the log of
+  it; VNC via RoyalVNCKit), `Files/`
   (SFTP browser, SwiftUI), `Sidebar/` (NSOutlineView tree, SwiftUI editors,
-  `CredentialPicker.swift` with the search popover), `Model/` (AppModel,
+  `CredentialPicker.swift` with the search popover, `SecretField.swift`:
+  the password field with the eye), `Model/` (AppModel,
   VaultManager, CredentialResolver, ProviderSync), `Support/`
   (`Snapshot.swift`: the `--snapshot` aid; `FilterPasteCheck.swift`: the
   `--demo-filter-paste` aid; `PointerCheck.swift`: the `--demo-pointer`
-  aid; `ShortcutPress.swift`: a ⌘ shortcut sent the way the keyboard sends
+  aid; `RdpKeysCheck.swift`: the `--demo-rdp-keys` aid;
+  `ShortcutPress.swift`: a ⌘ shortcut sent the way the keyboard sends
   it). `Sources/Generated/` and
   `Vendor/` are produced by `make core` and gitignored.
 - `bridge/` — build scripts: `build-core.sh`, `bundle-app.sh`,
@@ -98,7 +102,7 @@ The full dependency table is in README.md ("Dependencies"). In short:
    xcodegen` (`make xcode`, needs `sudo xcodebuild -license accept`),
    `cargo install cargo-audit`, `brew install gh`.
 4. `make core` then `make app` → `build/Toolbox.app`. `make test` → Rust
-   tests (77 as of 2026-12-02). `make run` launches the bundle.
+   tests (94 as of 2026-12-03). `make run` launches the bundle.
 5. `make signing` once (asks for the login password): creates and trusts a
    self-signed "Toolbox Local Signing" certificate so the app's signature
    stays stable across builds and the Keychain's "Always Allow" for the
@@ -113,7 +117,11 @@ vault.json}`; Keychain generic password service `com.dobbs.Toolbox.vault-key`
 ("Toolbox vault key"); UserDefaults domain `com.dobbs.Toolbox`
 (`vaultRequiresAuth`, `vaultKeyOwnerCertificate`, sidebar expansion, and
 the View ▸ Remote Desktop switches `rdpRetinaResolution`, `rdpFastGraphics`,
-`rdpShareClipboard`, all on by default).
+`rdpShareClipboard`, `rdpMacShortcuts`, all on by default);
+`~/Library/Logs/Toolbox/remote-desktop-clipboard.log` (the clipboard's
+log, see the invariants; a run with `TOOLBOX_STORE_PATH` writes it beside
+that store instead, so `build/e2e/remote-desktop-clipboard.log` for the
+fixture).
 The owner's real setup: `op` at `/opt/homebrew/bin/op`, account `work`, vault
 `work`; AD binds with their regular domain account.
 
@@ -205,11 +213,13 @@ after 6 s), `--demo-key <letter>` (repeatable: presses ⌘ and that letter
 with the keyboard wherever it is, the first after 3 s, each further one
 2 s later; a capital adds ⇧, so `T` is New Local Terminal and `f` Find),
 `--demo-filter-paste <id>` (see below), `--demo-pointer` (see below),
-`--expand-all`,
+`--demo-rdp-keys` (see below), `--expand-all`,
 `--demo-move` (focused pane → new workspace), `--demo-close` (close the
 focused pane after 3 s), `--demo-split` (split it after 3 s, which resizes
 an RDP desktop), `--edit-connection <id|new>`,
-`--edit-provider <id|new>`, `--set-folder-credential <path>`,
+`--edit-provider <id|new>`, `--edit-credential <id|new>`,
+`--set-folder-credential <path>`,
+`--demo-secrets <connection|credential|provider>` (see below),
 `--demo-provider-account <provider-id>` (saves a typed-in bind account,
 then switches to an existing credential, logging each step),
 `--demo-provider-rename <provider-id> <name>` (after 3 s, through the
@@ -221,8 +231,9 @@ ad-fake` runs alongside, and `op-fake` has no such account),
 `--snapshot <dir>` with `--snapshot-after <secs>` (default 6),
 `--assume-keyboard`, `--unlock-vault`; defaults overrides
 `-vaultRequiresAuth NO`, `-demoCredentialSearch <text>` (credential pickers
-open with that search typed), `-rdpFastGraphics NO`,
-`-rdpRetinaResolution NO`, `-rdpShareClipboard NO`. Env: `TOOLBOX_STORE_PATH`, `TOOLBOX_VAULT_PATH`,
+open with that search typed), `-demoShowSecrets YES` and
+`-demoHideSecrets YES` (see below), `-rdpFastGraphics NO`,
+`-rdpRetinaResolution NO`, `-rdpShareClipboard NO`, `-rdpMacShortcuts NO`. Env: `TOOLBOX_STORE_PATH`, `TOOLBOX_VAULT_PATH`,
 `TOOLBOX_KNOWN_HOSTS`, `TOOLBOX_KEYCHAIN_SERVICE`.
 
 `--demo-filter-paste <id>` is the check for keyboard shortcuts and for
@@ -251,6 +262,39 @@ again, each with `the pane's cursor=true`. It needs the app in front
 owner's screen for eight seconds. `--snapshot` also saves the cursor of a
 remote desktop as `pointer-N.png` when it is not the arrow, and the pane's
 line in `snapshot.txt` ends with the same `pointer=`.
+
+`--demo-rdp-keys` is the check for the ⌘ key in a remote desktop. After
+4 s it hands the first remote desktop pane the events the keyboard would
+produce for five strokes, a second apart (⌘V; ⌘ alone; ⌘E; ⌘W; ⌘V with
+the Control shortcuts switched off for that moment), and logs an
+`rdp-keys:` line for each. The test server's log names every key it sees
+(`key: down 1d`, with `e0` before an extended key's code), and has to
+read: Control+V and no Windows key (`1d`, `2f`); the Windows key down and
+up (`e0 5b`); the Windows key around E (`12`); nothing; the Windows key
+around V. The events go to the pane itself, so the instance can stay in
+the background (`open -g`). Because the server logs keys, nothing that
+matters is typed into it.
+
+`--demo-secrets <connection|credential|provider>` is the check for
+showing stored passwords. In a run against a test store only, it stores a
+connection with its own password (`stored-local`), a vault credential
+with a password and a key passphrase (`vault-fixture`) and a password for
+the fixture provider's bind account, then opens the editor named. As it
+opens, the stored fields are dots with an eye. With `-demoShowSecrets
+YES` the fields show what is stored, by the call the eye makes; adding
+`-demoHideSecrets YES` hides them again two seconds later, and the
+picture then has to show the eight grey dots again, not as many white
+ones as the password has letters. `--snapshot` shows all of it (the sheet
+is `window-2.png`). With `-vaultRequiresAuth NO`, as every unattended run
+has it, nothing is asked: the Touch ID question needs somebody there.
+
+A clipboard check now leaves a trace of its own: after a run with
+`--connect rdp-local` the fixture's `remote-desktop-clipboard.log` reads,
+for text on the Mac's clipboard and the server's `--paste`, from "channel:
+open" through "mac clipboard: change N holds text; offering it" and
+"remote: asks for the text; asking the app" to "app: handed the text
+over". Do not empty a server's log file while the server runs (`: >`): it
+goes on writing at its old place and the file fills with zero bytes.
 
 The `snapshot.txt` report starts with one line per workspace tab (title,
 panes, sessions, whether it is the selected tab and on screen, its
@@ -590,6 +634,70 @@ as `Toolbox-*.ips` (JSON: header line, then body with `threads[].frames`).
   file by its position in the list it was sent, never by path. Types that
   carry clipboard text are not `Debug`; keep it that way. A failed
   clipboard operation is logged and never ends the session.
+  `ClipboardSync`'s methods take the channel (`CliprdrClient`), not the
+  whole session, and return the messages to send; the session loop
+  encodes them (`on_clipboard_channel`). That is what lets the unit tests
+  in `rdp.rs` play the remote's side message by message (`Channel`):
+  IronRDP's server always takes a list, so a refusal cannot be had from
+  the test server.
+- A remote may refuse the Mac's announcement (Format List Response
+  "fail"; IronRDP documents the hook, `on_format_list_response`, as there
+  to retry on it). Three things follow, all in `ClipboardSync`. A refused
+  offer is announced again after 1, 2, 4, 8 and 16 s, then given up with a
+  notice in the pane; nothing else would repeat it, because the app only
+  offers when the Mac's change count moves. A refused first list keeps
+  IronRDP's channel in its initial state, where nothing can be copied
+  either way and offers are parked, so that one is repeated for as long
+  as the session lasts (every 30 s in the end); `initiate_copy` in that
+  state sends the capabilities again too, which is right. And a remote
+  that says "ready" a second time gets what stands (`Announced`), not the
+  empty list of a fresh channel, which took the Mac's offer back. A copy
+  on the remote ends any repeating. None of this has been seen from a
+  real host; it came out of looking for why Mac to remote text fails for
+  the owner (below, Current state).
+- The clipboard's log (`ClipboardLog.swift`, `on_clipboard_trace`): what
+  was announced, asked for, handed over and refused, a line each, from
+  the core and from the pane, in one file. Rules for a line, which the
+  security review states as promises: fixed words and counts only; never
+  text, a length, a file's name or size, a host's name, a format's name
+  (the remote chooses those). A session is `sN`, counted from 1 at every
+  launch; the pane's `snapshot.txt` line has `log=sN`. The core's wording
+  is pinned by `the_log_says_what_happened_and_nothing_of_what_was_copied`:
+  change both together. This log is the first thing to read when the
+  owner reports a paste that did not arrive: it says whether the channel
+  opened, whether the pane had the keyboard, whether the remote took the
+  list, whether it ever asked, and what it was told.
+- The ⌘ key in a remote desktop (`rdp_keys.rs`, `RdpSession.command_key`
+  and friends). The Windows key is not sent when ⌘ goes down, because
+  what ⌘ means is only known afterwards: with another key or a click it
+  is the Windows key held (sent just before that key), alone it is a tap
+  (sent when ⌘ comes up), for ⌘C/X/V/A/Z it is Control with that key
+  (`control_shortcut`, the whole stroke at once; switch `rdpMacShortcuts`)
+  and for a shortcut the Mac keeps it is nothing (`command_key_used`).
+  Sending it at once, as up to 0.5.1, made ⌘V Windows+V (no paste on a
+  server) and opened the Start menu after every ⌘W or ⌘T, since Windows
+  takes "Windows key down, up, nothing between" for a tap. Which letter a
+  shortcut is goes by the character (`charactersIgnoringModifiers`), what
+  is sent is the scancode of the key pressed: the remote's layout places
+  the letter, as for every key. AppKit sends no key-up for a key pressed
+  with ⌘, so `performKeyEquivalent` sends it. With both ⌘ keys down the
+  event's flags say "command" until the second comes up; which key an
+  event is about comes from the driver's bits (0x08 left, 0x10 right),
+  and "no command at all" lets go of both. When the pane loses the
+  keyboard it calls `release_keys`: IronRDP's `release_all` plus a reset
+  of the ⌘ state, or a key whose release went elsewhere stays down on
+  the remote and a ⌘ believed held turns the next key into a Windows
+  shortcut.
+- Showing a stored secret goes through `VaultManager.secretToShow` and
+  nothing else: it authenticates every time, also with the vault open
+  (once, not twice, when it has to open the vault first), unless the
+  vault's own requirement is switched off. `SecretField` keeps a fetched
+  secret in its text only while it is on show; hiding it empties the
+  field again, which is also what keeps "blank keeps what is stored"
+  true. The dots of a stored secret are a placeholder of eight, not the
+  secret. Private keys are not shown. A new editor field for a secret
+  uses `SecretField`; do not hand a stored secret to a view any other
+  way.
 - Each RDP session runs on its own thread with a current-thread runtime
   (`toolbox-rdp`), so decoding does not stall SSH sessions on the shared
   two-thread runtime.
@@ -678,14 +786,22 @@ a reactivation, colours of real H.264), clipboard text, and pasting files
 into Explorer. All of it is tested against IronRDP's server only. The
 same goes for the remote pointer (2026-12-02): which shapes Windows sends
 and at which sizes, and how its inverting text pointer looks as the
-black-and-white pattern IronRDP makes of inverted pixels. Also a
-real VNC server and Touch ID on a certificate-signed build.
+black-and-white pattern IronRDP makes of inverted pixels. And for
+everything of 2026-12-03: whether a Windows host ever refuses an
+announcement and takes the repeat, what its log looks like for a paste,
+and the ⌘ shortcuts on a real keyboard (the Start menu staying shut after
+⌘W, ⌘V pasting). Also a
+real VNC server and Touch ID on a certificate-signed build (which now
+includes the question before a password is shown).
 
 ## Ideas not started
 
 RDP: files from the remote desktop to the Mac, pictures on the clipboard,
 audio, following a host that moves the pointer itself (the message is
-ignored), ⌘C/⌘V mapped to Ctrl in a session, per-connection
+ignored), more ⌘ shortcuts as Control ones (⌘F, ⌘S, ⌘N are Windows
+shortcuts today, as before), ⌘-Space and other shortcuts macOS takes
+before the app sees them (⌘ then comes up alone and the Start menu
+opens, as it always did), per-connection
 certificate verification. Local terminals: entries in the tree with a name,
 a folder to start in and a command (needs a security review first, see the
 2026-11-24 addendum), entitlements so programs in a release build's
@@ -702,7 +818,78 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-03, on `main`. **Toolbox 0.5.1 (build 24) is published** as
+As of 2026-12-03, afternoon, on `main`, from the desktop Mac. **Committed
+and pushed, not released: the clipboard changes and showing stored
+passwords.** `VERSION` still says 0.5.1; the owner said they would make
+the build themselves ("go ahead and commit these to the repo and I will
+generate a new build to test"). Whoever makes it bumps the version and
+writes `docs/release-notes/<version>.md`; what to say is in the three
+points below. 0.5.1 itself is as recorded further down.
+
+How this came about, because it explains what is and is not known. On
+2026-12-02 the owner reported three things. The pointer was fixed and
+went out as 0.5.1. For the other two the session asked first: a
+walk-through of one failing paste, and a yes to the design for showing
+passwords. The owner, away at the time, took "written and tested" to
+cover all three, released, and then answered both with "go ahead". So
+the passwords were built as proposed, and the clipboard work was done
+without the walk-through: **why text copied on the Mac does not paste on
+the owner's Windows hosts is still not known.** It does not fail against
+the test server, on 0.5.0's code or now.
+
+- **Clipboard, Mac to remote.** Three faults were found by reading and
+  fixed, each of which gives exactly that symptom on a host that behaves
+  a certain way; none was seen on a real host. ⌘V was Windows+V (now
+  Ctrl+V, with ⌘C/X/A/Z). An announcement the host refuses was never
+  repeated, and a refused first one left the channel shut for the whole
+  session (now repeated). A host restarting its side was told the Mac's
+  clipboard was empty (now told what stands). And there is now a log of
+  every step, so the next report can be read instead of guessed at. All
+  of it is in the invariants. `ClipboardSync` was restructured to make
+  the refusals testable.
+- **Showing stored passwords.** Dots and an eye in the credential editor
+  (password, key passphrase), the connection editor ("Specify username
+  and password", every type) and the Active Directory provider's
+  typed-in accounts; Touch ID before each showing. In the invariants
+  and the security review.
+- **The ⌘ key** beyond the five shortcuts: the Windows key is held back
+  until it is known what ⌘ was pressed for, so shortcuts the Mac keeps
+  no longer open the host's Start menu, and keys are let go on the host
+  when the pane loses the keyboard. This changes how ⌘ feels in every
+  RDP session and the owner has not tried it: say so in the release
+  notes, with the switch that turns the five shortcuts off.
+
+Verified: `make test` 94 (17 new: eight for the ⌘ key's states, eight
+that play the remote's side of the clipboard channel including its
+refusals, one end to end for the keys as the server sees them; the
+end-to-end clipboard test also reads the log), clippy clean. In the app,
+as a second instance in the background against the fixture and the local
+servers: `--demo-rdp-keys` with the server's key log reading as the notes
+say for all five strokes; a text exchange with `--assume-keyboard`, its
+log complete and without the text, file mode 0600; `--demo-secrets` for
+all three editors, hidden, shown, and hidden again (pictures).
+
+Not verified: anything against a Windows host. The Touch ID question
+before a password is shown (runs were unattended, with the requirement
+off): that it is asked each time with the vault open rests on reading
+`secretToShow`. Anything by click or by a real keyboard: the eye, the
+menu items, ⌘ with a second ⌘ key, the keyboard leaving the pane. The
+repeat after a refusal as the session loop times it (the unit tests call
+`announce_again` themselves; the timer is one `select!` arm).
+
+**For the owner's test, in this order:** connect to a Windows host, copy
+text on the Mac, click into the session, paste with ⌘V and with Ctrl+V.
+If either fails, View ▸ Remote Desktop ▸ Show Clipboard Log has the
+answer and the next session reads it first (on the Mac the test ran on).
+Then the eye on a stored password: it should ask for Touch ID, also right
+after a connection was opened. Then ⌘W or ⌘T in a session: the Start menu
+should stay shut.
+
+While checking on 2026-12-03, test text was on the Mac's clipboard for
+thirteen seconds (it was empty before and is empty again), and nothing
+came to the front.
+
+**Toolbox 0.5.1 (build 24) is published** as
 GitHub Release `v0.5.1` (from the laptop); the tag is on `a0b39f5`. It is
 0.5.0 plus the remote desktop's pointer and nothing else, and it is the
 first version that reaches installed copies through the updater. The
@@ -783,8 +970,9 @@ notes warn about: a `grep` that finds nothing ends a pipeline under
 saying so. Count the lines a check script prints.
 
 **The pointer work (2026-12-02, from the desktop Mac), which 0.5.1
-carries.** Of the three things it started from, one is done, one is
-waiting for an answer and one for a yes.
+carries.** Of the three things it started from, one was done then; the
+other two were taken up on 2026-12-03 (top of this section), and what
+follows about them is how they stood on the 2nd.
 
 The owner reported three things in one message (2026-12-02): in a remote
 desktop the cursor never turns into the double arrow at a window's edge
@@ -804,7 +992,8 @@ should be shown as dots with an eye to reveal them.
   outline, the right way up). Not seen: a mouse that moves, and a
   Windows host. The owner was asked to try it against a real host from
   `build/Toolbox.app`; since 2026-12-03 that is 0.5.1.
-- **The clipboard: not reproduced, cause not known.** What was ruled
+- **The clipboard, as of 2026-12-02: not reproduced, cause not known**
+  (still so). What was ruled
   out, on 0.5.0's code against the local server and with no
   `--assume-keyboard` (the first time the real focus rule was exercised;
   0.3.0's check ran on a locked screen): text copied while the session
@@ -824,21 +1013,25 @@ should be shown as dots with an eye to reveal them.
   stands"), a second Monitor Ready makes the client announce an empty
   list, and in both cases the app offers again only when the Mac's
   clipboard changes; (4) a handshake that never reaches Ready on a real
-  host (then the other direction is dead too). There is nothing to read
-  after the fact: the core's `log::` lines go nowhere in the app (no
-  logger is installed). The owner was asked to walk through one failing
+  host (then the other direction is dead too). There was nothing to read
+  after the fact then: the core's `log::` lines go nowhere in the app (no
+  logger is installed; the clipboard's own log came on the 3rd). The
+  owner was asked to walk through one failing
   attempt (what was copied, where it was pasted, with which keys, and
-  whether Windows to Mac works). If that does not settle it, the next
-  step is a build that writes a trace of the clipboard channel (sizes and
-  format numbers, never contents) for one attempt against a real host.
-- **Showing passwords: proposed, waiting for the owner's yes.** In the
+  whether Windows to Mac works) and did not; that question is still worth
+  an answer. Of the suspects, (1) and the second half of (3) are fixed,
+  (4) is covered where the cause is a refused first list, (2) cannot be
+  fixed, and the first half of (3) stands as it was on purpose: a copy on
+  the host does end the Mac's offer.
+- **Showing passwords, as of 2026-12-02: proposed.** Built on the 3rd as
+  proposed here. In the
   credential editor (password, key passphrase), the connection editor
   ("Specify username and password", every type) and the Active Directory
   provider's typed-in accounts: a stored password shows as dots, an eye
   beside the field shows it, and showing a stored one asks for Touch ID
   each time even when the vault is open (it stays open for the whole
   launch). Typing replaces it as today. Credentials kept in 1Password
-  have nothing here to show. Nothing of this is written yet.
+  have nothing here to show.
 
 While checking, test text was put on the Mac's clipboard twice
 (`pbcopy`); it was empty before and was emptied again.

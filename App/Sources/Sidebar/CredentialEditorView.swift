@@ -28,6 +28,8 @@ struct CredentialDraft {
     var account = ""
     var opPath = ""
     var hasPrivateKey = false
+    /// The credential's secret is in the vault as the editor opens.
+    var isInVault = false
     var tags: [String] = []
     var source: String?
 
@@ -44,6 +46,7 @@ struct CredentialDraft {
         switch credential.kind {
         case .vault:
             kind = .vault
+            isInVault = true
         case .onePassword(let itemId, let account, let opPath):
             kind = .onePassword
             self.itemId = itemId
@@ -125,7 +128,8 @@ struct CredentialEditorView: View {
                     }
                     switch draft.kind {
                     case .vault:
-                        SecureField("Password", text: $draft.password)
+                        SecretField(title: "Password", text: $draft.password,
+                                    stored: stored(\.password, called: "password"))
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text("Private key")
@@ -137,10 +141,11 @@ struct CredentialEditorView: View {
                                 .frame(height: 80)
                                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
                         }
-                        SecureField("Key passphrase", text: $draft.passphrase)
+                        SecretField(title: "Key passphrase", text: $draft.passphrase,
+                                    stored: stored(\.passphrase, called: "key passphrase"))
                         Text(draft.id.isEmpty
                              ? "Encrypted in the local vault. Opening the vault asks for Touch ID."
-                             : "Leave a field blank to keep what is stored.")
+                             : "Leave a field blank to keep what is stored. The eye shows a stored password or passphrase, and asks for Touch ID first; a stored private key is not shown.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     case .onePassword:
@@ -190,6 +195,16 @@ struct CredentialEditorView: View {
             return
         }
         onSave(draft.credential(), draft.secret())
+    }
+
+    /// How a field gets at its part of the secret in the vault, for a
+    /// credential that has one there.
+    private func stored(_ part: KeyPath<Secret, String?>, called: String) -> (() async throws -> String?)? {
+        guard draft.isInVault else { return nil }
+        let id = draft.id, name = draft.name
+        return {
+            try await VaultManager.shared.secretToShow(id: id, what: "the \(called) of “\(name)”")?[keyPath: part]
+        }
     }
 
     private func loadKeyFile() {
