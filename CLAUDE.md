@@ -818,25 +818,92 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-03, afternoon, on `main`. **0.6.0 is being released from
-the laptop**: the clipboard changes, the ⌘ key and showing stored
-passwords, which were committed from the desktop Mac that day without a
-version. The owner pulled them on the laptop and asked for the release
-("I pulled more changes, so a new release needs to be built"), which the
-session took to mean published, as with 0.5.1 that morning, and said so
-before building. This commit sets `VERSION` to 0.6.0 and adds
-`docs/release-notes/0.6.0.md`; `make release` and `make publish` come
-after it, and the commit after this one records how they went. If that
-commit is missing, `gh release list` says whether 0.6.0 was published.
-The version is 0.6.0 and not 0.5.2 by the session's choice: there are new
-things to see (the eye, two menu items) and ⌘ behaves differently in
-every remote desktop. On the laptop before the version changed: `make
-core && make app && make test` (94), clippy clean, and the debug build as
-a second instance in the background against the local servers:
-`--demo-rdp-keys` with the server's key log reading as these notes say
-for all five strokes, and `--demo-secrets` for the three editors as
-opened, shown, and (the connection's) hidden again. 0.5.1 itself is as
-recorded further down.
+As of 2026-12-03, afternoon, on `main`. **Toolbox 0.6.0 (build 27) is
+published** as GitHub Release `v0.6.0` (from the laptop); the tag is on
+`62246ac`. It is 0.5.1 plus the clipboard changes, the ⌘ key and showing
+stored passwords, which were committed from the desktop Mac that day
+without a version. The owner pulled them on the laptop and asked for the
+release ("I pulled more changes, so a new release needs to be built"),
+which the session took to mean published, as with 0.5.1 that morning,
+and said so before building. The version is 0.6.0 and not 0.5.2 by the
+session's choice: there are new things to see (the eye, two menu items)
+and ⌘ behaves differently in every remote desktop. The owner was told
+both. **Nothing in 0.6.0 has been tried against a Windows host, and it
+is what installed copies are now offered**; the owner's test, further
+down, is the next thing to hear about.
+
+- Before the version changed, on the laptop: `make core && make app &&
+  make test` (94), clippy clean, and the debug build as a second instance
+  in the background against the local servers: `--demo-rdp-keys` with
+  the server's key log reading as these notes say for all five strokes,
+  and `--demo-secrets` for the three editors as opened, shown, and (the
+  connection's) hidden again.
+- `make release`: signed, notarized (app and disk image both accepted),
+  stapled, the zip signed with the update key, the feed written and its
+  signature checked against the key in the app.
+- Before publishing, on a quarantined copy of the disk image: the same
+  eighteen checks as for 0.5.1, all passed (Gatekeeper, tickets, hardened
+  runtime on five executables and no entitlement, nothing naming the
+  build Mac, no XPC services, the feed address and key of 0.5.0), version
+  0.6.0 (27), 56 files. The app copied out of that image, against the
+  fixture and the local servers: RDP with the pointer, SSH, a file
+  browser and a local terminal, each in a tab; the five ⌘ strokes as the
+  server sees them (Control+V and no Windows key; the Windows key down
+  and up; the Windows key around E; nothing for ⌘W; the Windows key
+  around V with the switch off); the credential and the provider editors
+  with what is stored on show and the connection editor hidden again
+  (pictures); and one text from the Mac's clipboard to the server with
+  `--assume-keyboard`: the fixture's log reads from "channel: open"
+  through "mac clipboard: change N holds text; offering it" and "remote:
+  asks for the text; asking the app" to "app: handed the text over", mode
+  0600, without the text or its length, and the server logs 23
+  characters. The rehearsal passed against the notarized build, all five
+  checks.
+- After publishing: the four files downloaded back from the release match
+  `SHA256SUMS` and the local files byte for byte; the release is the
+  latest and not a draft; the tag points at the commit it was built from;
+  the feed served at `releases/latest/download/appcast.xml` is the file
+  that was built.
+- Two real updates, in the way the 0.5.1 record describes: the apps from
+  the published `Toolbox-0.5.1.zip` and `Toolbox-0.5.0.zip` (each checked
+  against its release's `SHA256SUMS`), each under a bundle identifier of
+  its own, read the real feed, found 0.6.0 (27), downloaded and verified
+  the published zip, and after quitting each was the published app: the
+  same 56 files byte for byte, signature valid, ticket stapled,
+  "Notarized Developer ID". So a copy that skipped a release is taken
+  straight to the newest (the feed lists only that one), which is the
+  case of the owner's own copy on the laptop: it was still 0.5.0 (21)
+  that afternoon.
+
+Still not verified, beyond what the list further down says about the
+changes themselves: an update taken by an installed copy, by clicks (the
+owner's copy in `/Applications` on the laptop is the first that can show
+it; Check for Updates… there now offers 0.6.0).
+
+Afterwards, on the laptop: the app bundle was removed from `build/` (the
+release was on GitHub and no Toolbox was running); `build/release/` (the
+0.6.0 files) and the fixture are still there; the scratch copies, what
+the relabelled copies kept in `~/Library` and the fixture's Keychain item
+are gone. The Mac's clipboard held the test text for about fifteen
+seconds; it was empty before and is empty again. That was done by a small
+Swift helper that keeps what is on the clipboard in memory (never printed,
+never in a file), sets the text, and puts everything back unless the
+change count shows that somebody copied something meanwhile. Nothing came
+to the front.
+
+Two things from this run for the next one. The session's shell is zsh,
+also for a loop typed straight into a command: one with `read -a` lost
+the `-demoShowSecrets` switches without a word, and three runs showed the
+editors as opened, which only the pictures gave away. Put such loops in
+`bash -c` or a script, and look at the pictures. And the check scripts
+(the disk image as a quarantined download, a `--snapshot` run of a given
+bundle against the fixture, the clipboard exchange with its helper, the
+real update) were again written in the session's scratch folder and are
+not in the repository; the owner was offered twice to have them put into
+`tools/e2e/` and has not answered.
+
+**What 0.6.0 carries (2026-12-03, from the desktop Mac), and what is and
+is not known about it.** 0.5.1 itself is as recorded further down.
 
 How this came about, because it explains what is and is not known. On
 2026-12-02 the owner reported three things. The pointer was fixed and
@@ -961,9 +1028,9 @@ told.
 
 Still not verified: the update as a real installed copy takes it, by
 clicks (the update window, Install Update, the restart). The copy in
-`/Applications` on the laptop was 0.5.0 on 2026-12-03, so it is offered
-0.5.1 at its next daily look or from Check for Updates…, and the owner
-was asked to say how that went. Also an update of a copy in a folder the
+`/Applications` on the laptop was 0.5.0 on 2026-12-03, so it was offered
+0.5.1 from then on (0.6.0 since that afternoon) at its next daily look or
+from Check for Updates…, and the owner was asked to say how that went. Also an update of a copy in a folder the
 user cannot write to, what follows Install Update for a feed read under
 the 20-day rule, and the way back from a lost key. And the pointer
 against a Windows host with a mouse that moves, which the owner can now
