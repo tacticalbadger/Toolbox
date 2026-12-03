@@ -702,13 +702,20 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-03, on `main`. **The remote desktop's pointer is committed
-and pushed, not released**: the published version is still 0.5.0, and
-`VERSION` still says so, so a build from this commit reads 0.5.0 with a
-higher build number. A release wants a version bump, release notes, and
-on the desktop Mac the update key first (see 0.5.0 below). Of the three
-things this work started from, one is done, one is waiting for an answer
-and one for a yes.
+As of 2026-12-03, on `main`. **0.5.1 is being released from the laptop.**
+The owner asked for it that day ("a new release needs to be built and
+pushed"), the day after the pointer work was pushed from the desktop Mac.
+This commit sets `VERSION` to 0.5.1 and adds
+`docs/release-notes/0.5.1.md`; `make release` and `make publish` come
+after it, and the commit after this one records how they went. If that
+commit is missing, `gh release list` says whether 0.5.1 was published.
+0.5.1 is 0.5.0 plus the remote desktop's pointer and nothing else. The
+laptop was ready for it as it stood: Developer ID identity, the
+`toolbox-notary` profile (still valid, no new app password needed), the
+update key (its public half the one in `update-config.sh`) and `gh`.
+`make core && make app && make test` on the laptop before the version
+changed: 77 tests. Of the three things the pointer work started from, one
+is done, one is waiting for an answer and one for a yes.
 
 The owner reported three things in one message (2026-12-02): in a remote
 desktop the cursor never turns into the double arrow at a window's edge
