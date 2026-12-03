@@ -818,13 +818,25 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-03, afternoon, on `main`, from the desktop Mac. **Committed
-and pushed, not released: the clipboard changes and showing stored
-passwords.** `VERSION` still says 0.5.1; the owner said they would make
-the build themselves ("go ahead and commit these to the repo and I will
-generate a new build to test"). Whoever makes it bumps the version and
-writes `docs/release-notes/<version>.md`; what to say is in the three
-points below. 0.5.1 itself is as recorded further down.
+As of 2026-12-03, afternoon, on `main`. **0.6.0 is being released from
+the laptop**: the clipboard changes, the ⌘ key and showing stored
+passwords, which were committed from the desktop Mac that day without a
+version. The owner pulled them on the laptop and asked for the release
+("I pulled more changes, so a new release needs to be built"), which the
+session took to mean published, as with 0.5.1 that morning, and said so
+before building. This commit sets `VERSION` to 0.6.0 and adds
+`docs/release-notes/0.6.0.md`; `make release` and `make publish` come
+after it, and the commit after this one records how they went. If that
+commit is missing, `gh release list` says whether 0.6.0 was published.
+The version is 0.6.0 and not 0.5.2 by the session's choice: there are new
+things to see (the eye, two menu items) and ⌘ behaves differently in
+every remote desktop. On the laptop before the version changed: `make
+core && make app && make test` (94), clippy clean, and the debug build as
+a second instance in the background against the local servers:
+`--demo-rdp-keys` with the server's key log reading as these notes say
+for all five strokes, and `--demo-secrets` for the three editors as
+opened, shown, and (the connection's) hidden again. 0.5.1 itself is as
+recorded further down.
 
 How this came about, because it explains what is and is not known. On
 2026-12-02 the owner reported three things. The pointer was fixed and
