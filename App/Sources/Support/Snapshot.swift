@@ -4,7 +4,8 @@ import AppKit
 /// drawn by the app itself. Unlike a screenshot it needs no Screen Recording
 /// permission and works with the screen locked. Remote desktop panes are
 /// saved separately, straight from the surface they display, because a
-/// layer showing a surface does not draw into a bitmap.
+/// layer showing a surface does not draw into a bitmap, and so is the
+/// cursor a pane shows when the remote desktop gave its pointer a shape.
 @MainActor
 enum Snapshot {
     static func write(to directory: URL) {
@@ -13,7 +14,8 @@ enum Snapshot {
         var report: [String] = []
         defer { save(report.joined(separator: "\n").data(using: .utf8), as: "snapshot.txt", in: directory) }
         func note(_ line: String) {
-            NSLog("snapshot: \(line)")
+            // As an argument: a pane's line holds a percent sign.
+            NSLog("snapshot: %@", line)
             report.append(line)
         }
         // Every workspace tab with what is in it, whichever one is showing.
@@ -55,6 +57,9 @@ enum Snapshot {
                     save(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]), as: name, in: directory)
                 }
                 note("\(name) \(pane.snapshotDescription) saved=\(image != nil)")
+                if let cursor = pane.cursorImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)) {
+                    save(cursor.representation(using: .png, properties: [:]), as: "pointer-\(desktops).png", in: directory)
+                }
             }
         }
     }

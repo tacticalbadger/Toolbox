@@ -676,3 +676,49 @@ is what brings in the Developer ID check of the archive file, and the
 left behind gave it away (`SUInitialFailedFeedSigningValidationDate`).
 The text above is the corrected one. Nothing in the app changed for it:
 the release always behaved this way, and the description did not match.
+
+## Addendum — 2026-12-02: the remote desktop's pointer
+
+Reviewed: the Mac's cursor taking the shape a remote desktop gives its
+pointer (`RdpPointer` in `rdp.rs`, the pointer part of `RdpSessionView`).
+The adversary in mind is a hostile or compromised RDP host, as before.
+Method: a read-through of the change and of the IronRDP code it switches
+on, tests for the bounds claimed below, `cargo clippy`.
+
+**What is new for a host.** Until now every pointer message from a host
+was dropped unread. Now IronRDP decodes them (colour, new and large
+pointer updates, and the cache of shapes they name), and the result goes
+to the app as a picture with a hot spot, or as "the standard arrow" or
+"no pointer". The app makes an `NSCursor` of it and shows it while the
+mouse is over that session's pane, in the key window of the active app.
+Outside the pane the cursor is AppKit's again: a host has no say over
+the cursor anywhere else, and no say over where the pointer is (a
+message that moves the pointer is ignored).
+
+**Bounds.** A picture is passed on only if it is at most 384 pixels a
+side (the most this client tells a server it takes) and its pixel data
+is exactly width × height × 4 bytes; anything else shows the standard
+arrow, and the app checks the same before it builds the image. A hot
+spot outside the picture is brought to its edge. A shape of no size
+counts as "no pointer". Changes are passed to the main thread one at a
+time, latest only, so a host that sends them faster than the app takes
+them costs one cursor per turn of the main thread and no more.
+
+**What a host can still do with it.** Hide the pointer over its own
+pane, or show a misleading one there (an arrow drawn away from its hot
+spot, a shape as large as 384 pixels that covers part of the desktop it
+is itself drawing). Both end at the edge of the pane, and a host that is
+hostile already controls everything inside it.
+
+**Not bounded here.** IronRDP decodes a pointer before this code sees
+its size, and does not limit the size itself: a large pointer update of
+a few megabytes at one bit per pixel decodes to a hundred megabytes or
+more before it is refused here. That is one short-lived allocation per
+message, from a host the user chose to connect to, and it ends there
+(nothing of it reaches the app). Written down so it can be weighed; the
+limit belongs in the decoder, and this project does not patch IronRDP.
+
+Not verified: any of it against a real Windows host (which shapes it
+sends at which sizes, and how the inverting pointers Windows still uses
+for text look once IronRDP has turned their inverted pixels into a
+black-and-white pattern).

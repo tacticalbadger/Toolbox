@@ -8,7 +8,8 @@
 //! ClearCodec) when the server has it, RemoteFX otherwise. Resizing goes
 //! through the Display Control channel and falls back to reconnecting at
 //! the new size when the server lacks it. The clipboard is shared over
-//! CLIPRDR (see `rdp_clipboard.rs`).
+//! CLIPRDR (see `rdp_clipboard.rs`). What the server makes of its pointer
+//! is passed to the app, which shows it as the Mac's cursor (`RdpPointer`).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ use ironrdp::core::WriteBuf;
 use ironrdp::displaycontrol::client::DisplayControlClient;
 use ironrdp::dvc::DrdynvcClient;
 use ironrdp::graphics::image_processing::PixelFormat;
+use ironrdp::graphics::pointer::DecodedPointer;
 use ironrdp::input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp::pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp::pdu::geometry::InclusiveRectangle;
@@ -127,6 +129,42 @@ pub fn rdp_desktop_size(width: u32, height: u32) -> FrameSize {
     }
 }
 
+/// How the remote desktop wants the pointer to look. It sends this apart
+/// from the picture, so the app shows it as the Mac's own cursor.
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RdpPointer {
+    /// The standard arrow.
+    Default,
+    /// No pointer at all.
+    Hidden,
+    /// A picture of `width` by `height` pixels: RGBA rows, top row first,
+    /// alpha not premultiplied. The hot spot is the pixel that points.
+    Shape {
+        width: u16,
+        height: u16,
+        hotspot_x: u16,
+        hotspot_y: u16,
+        rgba: Vec<u8>,
+    },
+}
+
+impl std::fmt::Debug for RdpPointer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Default => f.write_str("Default"),
+            Self::Hidden => f.write_str("Hidden"),
+            Self::Shape { width, height, hotspot_x, hotspot_y, rgba } => {
+                write!(f, "Shape {width}x{height} hot spot ({hotspot_x}, {hotspot_y}), {} bytes", rgba.len())?;
+                // The pixels of a small shape, which is what a test compares.
+                if rgba.len() <= 64 {
+                    write!(f, " {rgba:02x?}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Implemented on the Swift side; invoked from the session's thread.
 #[uniffi::export(callback_interface)]
 pub trait RdpListener: Send + Sync {
@@ -138,6 +176,9 @@ pub trait RdpListener: Send + Sync {
     fn on_desktop_resized(&self, width: u16, height: u16, surface_id: u32);
     /// Pixels of the current surface changed.
     fn on_region_updated(&self, x: u16, y: u16, width: u16, height: u16);
+    /// The remote desktop changed what the pointer looks like, as it does
+    /// when the pointer reaches the edge of a window or a text field.
+    fn on_pointer_changed(&self, pointer: RdpPointer);
     fn on_error(&self, message: String);
     /// `clean` is true when the server ended the session (sign-out,
     /// disconnect) or it was closed here; false after a failure.
@@ -581,14 +622,16 @@ fn build_config(config: &RdpConfig, size: (u16, u16), scale: u32) -> connector::
         client_name: "Toolbox".to_owned(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
         platform: MajorPlatformType::MACINTOSH,
-        // The server draws the pointer into the frame; no client-side cursor yet.
-        enable_server_pointer: false,
+        // The server says what the pointer looks like and the app shows
+        // that as the Mac's cursor (`RdpPointer`). Nothing is drawn into
+        // the frame: the cursor moves with the hand, not with the network.
+        enable_server_pointer: true,
         request_data: None,
         autologon: false,
         enable_audio_playback: false,
         enable_audio_capture: false,
         compression_type: Some(CompressionType::Rdp61),
-        pointer_software_rendering: true,
+        pointer_software_rendering: false,
         multitransport_flags: None,
         support_dyn_vc_gfx_protocol: config.fast_graphics,
         rdp_version: RdpVersion::V5_PLUS,
@@ -606,6 +649,44 @@ fn build_config(config: &RdpConfig, size: (u16, u16), scale: u32) -> connector::
         work_dir: String::new(),
         remote_application_mode: false,
         rail_support_level: RailSupportLevel::empty(),
+    }
+}
+
+/// The pointer's look after a batch of session outputs, when it changed.
+/// A shape the server sent before arrives as "hidden" and then the shape,
+/// so only the last word counts.
+fn pointer_change(outputs: &[ActiveStageOutput]) -> Option<RdpPointer> {
+    outputs.iter().rev().find_map(|output| match output {
+        ActiveStageOutput::PointerDefault => Some(RdpPointer::Default),
+        ActiveStageOutput::PointerHidden => Some(RdpPointer::Hidden),
+        ActiveStageOutput::PointerBitmap(pointer) => Some(pointer_shape(pointer)),
+        _ => None,
+    })
+}
+
+/// The largest pointer, in pixels a side, that this client tells a server
+/// it takes (the Large Pointer capability).
+const MAX_POINTER_EDGE: u16 = 384;
+
+/// A decoded pointer as the app is told of it. The numbers come from the
+/// server: a shape larger than a server may send, or one whose pixels do
+/// not match its size, is not passed on (the standard arrow shows instead).
+fn pointer_shape(pointer: &DecodedPointer) -> RdpPointer {
+    let (width, height) = (pointer.width, pointer.height);
+    if width == 0 || height == 0 {
+        return RdpPointer::Hidden; // a shape of no size is one way to hide it
+    }
+    let bytes = usize::from(width) * usize::from(height) * 4;
+    if width > MAX_POINTER_EDGE || height > MAX_POINTER_EDGE || pointer.bitmap_data.len() != bytes {
+        log::warn!("ignoring a {width}x{height} pointer of {} bytes", pointer.bitmap_data.len());
+        return RdpPointer::Default;
+    }
+    RdpPointer::Shape {
+        width,
+        height,
+        hotspot_x: pointer.hotspot_x.min(width - 1),
+        hotspot_y: pointer.hotspot_y.min(height - 1),
+        rgba: pointer.bitmap_data.clone(),
     }
 }
 
@@ -1042,6 +1123,9 @@ async fn active_session(
             }
         };
         presenter.deliver(notices);
+        if let Some(pointer) = pointer_change(&outputs) {
+            listener.on_pointer_changed(pointer);
+        }
 
         for output in outputs {
             match output {
@@ -1127,6 +1211,52 @@ async fn active_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decoded(width: u16, height: u16, hotspot: (u16, u16), bytes: usize) -> DecodedPointer {
+        DecodedPointer {
+            width,
+            height,
+            hotspot_x: hotspot.0,
+            hotspot_y: hotspot.1,
+            bitmap_data: vec![0x7F; bytes],
+        }
+    }
+
+    fn shape(width: u16, height: u16, hotspot: (u16, u16), bytes: usize) -> RdpPointer {
+        RdpPointer::Shape {
+            width,
+            height,
+            hotspot_x: hotspot.0,
+            hotspot_y: hotspot.1,
+            rgba: vec![0x7F; bytes],
+        }
+    }
+
+    #[test]
+    fn a_pointer_larger_than_a_server_may_send_is_refused() {
+        assert_eq!(pointer_shape(&decoded(2, 3, (1, 2), 24)), shape(2, 3, (1, 2), 24));
+        // 384 pixels a side is the most this client says it takes.
+        assert_eq!(pointer_shape(&decoded(384, 384, (0, 0), 384 * 384 * 4)), shape(384, 384, (0, 0), 384 * 384 * 4));
+        assert_eq!(pointer_shape(&decoded(385, 2, (0, 0), 385 * 2 * 4)), RdpPointer::Default);
+        assert_eq!(pointer_shape(&decoded(2, 385, (0, 0), 2 * 385 * 4)), RdpPointer::Default);
+    }
+
+    #[test]
+    fn a_pointer_whose_pixels_do_not_match_its_size_is_refused() {
+        assert_eq!(pointer_shape(&decoded(2, 2, (0, 0), 15)), RdpPointer::Default);
+        assert_eq!(pointer_shape(&decoded(2, 2, (0, 0), 20)), RdpPointer::Default);
+    }
+
+    #[test]
+    fn a_pointer_of_no_size_is_a_hidden_pointer() {
+        assert_eq!(pointer_shape(&decoded(0, 0, (0, 0), 0)), RdpPointer::Hidden);
+        assert_eq!(pointer_shape(&decoded(0, 7, (0, 0), 0)), RdpPointer::Hidden);
+    }
+
+    #[test]
+    fn a_hot_spot_outside_the_picture_is_brought_to_its_edge() {
+        assert_eq!(pointer_shape(&decoded(2, 3, (9, 9), 24)), shape(2, 3, (1, 2), 24));
+    }
 
     #[test]
     fn only_remotefx_is_advertised() {

@@ -32,8 +32,9 @@ enum RdpPreferences {
 
 /// A remote desktop pane. The Rust core decodes the session into an
 /// IOSurface that a layer displays; the desktop's size follows this view's
-/// size. The Mac's clipboard is shared with the remote desktop while the
-/// pane has the keyboard.
+/// size. The Mac's cursor takes the shape the remote desktop gives its
+/// pointer, and the Mac's clipboard is shared with the remote desktop while
+/// the pane has the keyboard.
 final class RdpSessionView: NSView, PaneContent {
     let connection: Connection
 
@@ -63,6 +64,13 @@ final class RdpSessionView: NSView, PaneContent {
     private var noticeHide: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
 
+    // The remote pointer. The desktop is not sent with a pointer drawn in
+    // it; it says what the pointer looks like (two arrows at the edge of a
+    // window, a bar over text) and the Mac's cursor is given that shape
+    // while it is over the pane.
+    private var remotePointer: RdpPointer = .default
+    private var remoteCursor: NSCursor = .arrow
+
     // Clipboard sharing. What is on the Mac's clipboard is announced to the
     // remote desktop only while this pane has the keyboard, and handed over
     // only while the clipboard still holds what was announced.
@@ -83,7 +91,10 @@ final class RdpSessionView: NSView, PaneContent {
         didSet { onTitleChange?(title) }
     }
     private(set) var isLive = false {
-        didSet { onStateChange?() }
+        didSet {
+            onStateChange?()
+            updateCursor()
+        }
     }
     var onTitleChange: ((String) -> Void)?
     var onStateChange: (() -> Void)?
@@ -183,6 +194,7 @@ final class RdpSessionView: NSView, PaneContent {
         super.viewDidChangeBackingProperties()
         surfaceLayer.contentsScale = window?.backingScaleFactor ?? 2
         scheduleResize()
+        updateCursor()
     }
 
     /// The drag is over: ask for the final size at once.
@@ -195,7 +207,7 @@ final class RdpSessionView: NSView, PaneContent {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
         let area = NSTrackingArea(rect: bounds,
-                                  options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         trackingArea = area
@@ -242,6 +254,7 @@ final class RdpSessionView: NSView, PaneContent {
         lastRequestedSize = (width, height)
         let bridge = RdpBridge(owner: self)
         self.bridge = bridge
+        remotePointer = .default
         usesFastGraphics = RdpPreferences.fastGraphics
         let config = RdpConfig(
             host: connection.host,
@@ -312,6 +325,7 @@ final class RdpSessionView: NSView, PaneContent {
 
     private func preferencesChanged() {
         requestResize()
+        updateCursor()
         if !RdpPreferences.shareClipboard, offeredChangeCount != nil {
             // Sharing was switched off: take back what was offered.
             offeredChangeCount = nil
@@ -383,6 +397,7 @@ final class RdpSessionView: NSView, PaneContent {
     }
 
     func handleClosed(_ reason: String, clean: Bool) {
+        remotePointer = .default
         isLive = false
         session = nil
         clipboardReady = false
@@ -437,7 +452,32 @@ final class RdpSessionView: NSView, PaneContent {
         return "live=\(isLive) desktop=\(frameWidth)x\(frameHeight) surface=\(shown) "
             + "waiting=\(incomingSurface != nil) asked=\(lastRequestedSize.0)x\(lastRequestedSize.1) "
             + "clipboardReady=\(clipboardReady) offered=\(offeredChangeCount != nil) "
-            + "fastGraphics=\(usesFastGraphics) scale=\(scalePercent())%"
+            + "fastGraphics=\(usesFastGraphics) scale=\(scalePercent())% \(pointerDescription)"
+    }
+
+    /// What the remote desktop last made of its pointer, and the size of
+    /// the cursor that stands for it.
+    var pointerDescription: String {
+        switch remotePointer {
+        case .default: return "pointer=arrow"
+        case .hidden: return "pointer=hidden"
+        case .shape(let width, let height, let hotspotX, let hotspotY, _):
+            return "pointer=\(width)x\(height)@\(hotspotX),\(hotspotY) "
+                + "cursor=\(Int(remoteCursor.image.size.width))x\(Int(remoteCursor.image.size.height))pt"
+        }
+    }
+
+    /// The cursor shown over the pane, for `--snapshot`; `nil` while it is
+    /// the Mac's own arrow.
+    var cursorImage: NSImage? {
+        remoteCursor === NSCursor.arrow ? nil : remoteCursor.image
+    }
+
+    /// Whether `cursor` (the one the system is showing) has the measures of
+    /// this pane's, for `--demo-pointer`.
+    func showsItsCursor(_ cursor: NSCursor?) -> Bool {
+        guard let cursor else { return false }
+        return cursor.image.size == remoteCursor.image.size && cursor.hotSpot == remoteCursor.hotSpot
     }
 
     /// `--assume-keyboard`: treat live remote desktop panes as having the
@@ -534,6 +574,62 @@ final class RdpSessionView: NSView, PaneContent {
         // This pane's own doing: not something to announce back.
         seenChangeCount = pasteboard.changeCount
         offeredChangeCount = nil
+    }
+
+    // MARK: Pointer
+
+    func handlePointerChanged(_ pointer: RdpPointer) {
+        remotePointer = pointer
+        updateCursor()
+    }
+
+    /// Makes the cursor for what the remote desktop last asked for, and
+    /// puts it up at once when the mouse is over the pane: the shape also
+    /// changes under a mouse that is not moving (a program turns busy).
+    private func updateCursor() {
+        remoteCursor = isLive ? Self.cursor(for: remotePointer, pointsPerPixel: 1 / desktopScale) : .arrow
+        window?.invalidateCursorRects(for: self)
+        if mouseIsOverPane { remoteCursor.set() }
+    }
+
+    private var mouseIsOverPane: Bool {
+        guard let window, window.isKeyWindow, NSApp.isActive else { return false }
+        return visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(visibleRect, cursor: remoteCursor)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        remoteCursor.set()
+    }
+
+    /// A cursor with nothing to see, for a desktop that hides its pointer.
+    private static let noCursor = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true },
+                                           hotSpot: .zero)
+
+    /// The Mac cursor for a remote pointer. A shape is a picture in the
+    /// desktop's pixels, so it is shown at the scale the desktop is shown.
+    private static func cursor(for pointer: RdpPointer, pointsPerPixel: CGFloat) -> NSCursor {
+        switch pointer {
+        case .default:
+            return .arrow
+        case .hidden:
+            return noCursor
+        case .shape(let width, let height, let hotspotX, let hotspotY, let rgba):
+            let (wide, high) = (Int(width), Int(height))
+            guard wide > 0, high > 0, rgba.count == wide * high * 4,
+                  let provider = CGDataProvider(data: rgba as CFData),
+                  let image = CGImage(width: wide, height: high, bitsPerComponent: 8, bitsPerPixel: 32,
+                                      bytesPerRow: wide * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                                      provider: provider, decode: nil, shouldInterpolate: true,
+                                      intent: .defaultIntent) else { return .arrow }
+            let size = NSSize(width: CGFloat(wide) * pointsPerPixel, height: CGFloat(high) * pointsPerPixel)
+            return NSCursor(image: NSImage(cgImage: image, size: size),
+                            hotSpot: NSPoint(x: CGFloat(hotspotX) * pointsPerPixel, y: CGFloat(hotspotY) * pointsPerPixel))
+        }
     }
 
     // MARK: Mouse
@@ -658,7 +754,8 @@ final class RdpSessionView: NSView, PaneContent {
 
 /// Core callbacks arrive on the session's thread and are passed to the main
 /// thread. Frame updates are coalesced: however many regions the session
-/// painted, the layer is refreshed once per main-thread turn.
+/// painted, the layer is refreshed once per main-thread turn. So are changes
+/// of the pointer: only the latest look is passed on.
 final class RdpBridge: RdpListener, @unchecked Sendable {
     private weak var owner: RdpSessionView?
     private let lock = NSLock()
@@ -667,6 +764,8 @@ final class RdpBridge: RdpListener, @unchecked Sendable {
     /// Counts desktop sizes, so a refresh queued for an earlier surface
     /// does not run ahead of the news of the next one.
     private var generation = 0
+    /// The pointer's latest look, until the main thread has taken it.
+    private var pendingPointer: RdpPointer?
 
     init(owner: RdpSessionView) {
         self.owner = owner
@@ -733,6 +832,22 @@ final class RdpBridge: RdpListener, @unchecked Sendable {
         let owner = owner
         lock.unlock()
         if dirty { owner?.frameChanged() }
+    }
+
+    func onPointerChanged(pointer: RdpPointer) {
+        lock.lock()
+        let schedule = pendingPointer == nil
+        pendingPointer = pointer
+        lock.unlock()
+        guard schedule else { return }
+        onMain { [self] in
+            lock.lock()
+            let latest = pendingPointer
+            pendingPointer = nil
+            let owner = owner
+            lock.unlock()
+            if let latest { owner?.handlePointerChanged(latest) }
+        }
     }
 
     func onError(message: String) {

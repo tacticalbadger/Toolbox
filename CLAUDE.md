@@ -49,9 +49,10 @@ directly and do not create feature branches unless they ask. The old
   explicit FTPS via suppaftp), `store.rs` (connections/credentials/
   providers/folders JSON document), `error.rs`. Test servers behind the
   `test-support` feature: `ssh_test_server.rs`, `rdp_test_server.rs`
-  (optional graphics pipeline, scriptable clipboard), `ftp_test_server.rs`
+  (optional graphics pipeline, scriptable clipboard and pointer),
+  `ftp_test_server.rs`
   (libunftp); examples `echo_server` (SSH+SFTP :2222), `rdp_server` (:3390;
-  `--graphics-pipeline`, `--paste`, `--copy-text`) and `ftp_server`
+  `--graphics-pipeline`, `--paste`, `--copy-text`, `--pointers`) and `ftp_server`
   (`--port`, `--tls`), all demo/secret. `tests/data/quadrants.h264` is the
   H.264 test stream; `tools/make-h264-fixture.swift` regenerates it.
 - `App/` — SwiftPM package. AppKit shell: `App/` (delegate, menu,
@@ -64,8 +65,9 @@ directly and do not create feature branches unless they ask. The old
   `CredentialPicker.swift` with the search popover), `Model/` (AppModel,
   VaultManager, CredentialResolver, ProviderSync), `Support/`
   (`Snapshot.swift`: the `--snapshot` aid; `FilterPasteCheck.swift`: the
-  `--demo-filter-paste` aid; `ShortcutPress.swift`: a ⌘ shortcut sent the
-  way the keyboard sends it). `Sources/Generated/` and
+  `--demo-filter-paste` aid; `PointerCheck.swift`: the `--demo-pointer`
+  aid; `ShortcutPress.swift`: a ⌘ shortcut sent the way the keyboard sends
+  it). `Sources/Generated/` and
   `Vendor/` are produced by `make core` and gitignored.
 - `bridge/` — build scripts: `build-core.sh`, `bundle-app.sh`,
   `signing-identity.sh`, `release.sh` (`make release`), `publish.sh`
@@ -96,7 +98,7 @@ The full dependency table is in README.md ("Dependencies"). In short:
    xcodegen` (`make xcode`, needs `sudo xcodebuild -license accept`),
    `cargo install cargo-audit`, `brew install gh`.
 4. `make core` then `make app` → `build/Toolbox.app`. `make test` → Rust
-   tests (72 as of 2026-11-24). `make run` launches the bundle.
+   tests (77 as of 2026-12-02). `make run` launches the bundle.
 5. `make signing` once (asks for the login password): creates and trusts a
    self-signed "Toolbox Local Signing" certificate so the app's signature
    stays stable across builds and the Keychain's "Always Allow" for the
@@ -144,6 +146,11 @@ top-left), and whatever the app announces on its clipboard is asked for,
 with sizes (never contents) logged to `build/e2e/rdp_server.log`.
 `RDP_SERVER_ARGS="--copy-text hello" tools/e2e/servers.sh start` gives a
 server without the pipeline (so RemoteFX) that copies text on its side.
+`RDP_SERVER_ARGS="--graphics-pipeline --paste --pointers"` adds a pointer
+that changes as a desktop's does: two arrows when a session starts and
+while the mouse is in the left third of the desktop, the standard arrow
+in the middle, no pointer on the right. With it, `--demo-pointer` (below)
+shows whether the shape makes it to the screen.
 
 `launch.sh` quits any running Toolbox first. If the owner has the app open
 with real sessions, do not use it: start a second instance with `open -n`
@@ -197,7 +204,8 @@ other tab's sessions move into the first workspace as panes),
 after 6 s), `--demo-key <letter>` (repeatable: presses ⌘ and that letter
 with the keyboard wherever it is, the first after 3 s, each further one
 2 s later; a capital adds ⇧, so `T` is New Local Terminal and `f` Find),
-`--demo-filter-paste <id>` (see below), `--expand-all`,
+`--demo-filter-paste <id>` (see below), `--demo-pointer` (see below),
+`--expand-all`,
 `--demo-move` (focused pane → new workspace), `--demo-close` (close the
 focused pane after 3 s), `--demo-split` (split it after 3 s, which resizes
 an RDP desktop), `--edit-connection <id|new>`,
@@ -228,6 +236,21 @@ log `active=` and `key=`); the clipboard is saved and put back inside the
 same call. For `rdp-local` the server's `keys=` count in
 `build/e2e/rdp_server.log` goes up by exactly one per run, in the step
 where the pane has the keyboard.
+
+`--demo-pointer` is the check for the remote pointer on screen. After 4 s
+it moves the window of the first remote desktop (not the mouse) so that
+the mouse is over the pane a tenth of the way across, then half way, then
+nine tenths, then a tenth again, tells the pane where the mouse now is,
+and logs one `pointer-check:` line per place: what the pane was told
+(`pointer=32x32@16,16`, `arrow`, `hidden`) and the size and hot spot of
+the cursor the system is showing (`NSCursor.currentSystem`). Against a
+server with `--pointers` the four lines read two arrows, arrow (28x40 hot
+spot 5,5 on a display at 1x), hidden (16x16 hot spot 0,0) and two arrows
+again, each with `the pane's cursor=true`. It needs the app in front
+(`active=true key=true`), so it is started without `-g` and takes the
+owner's screen for eight seconds. `--snapshot` also saves the cursor of a
+remote desktop as `pointer-N.png` when it is not the arrow, and the pane's
+line in `snapshot.txt` ends with the same `pointer=`.
 
 The `snapshot.txt` report starts with one line per workspace tab (title,
 panes, sessions, whether it is the selected tab and on screen, its
@@ -511,6 +534,30 @@ as `Toolbox-*.ips` (JSON: header line, then body with `threads[].frames`).
   other crates switch on (the test server enables QOI), and a server sends
   what it is told the client takes; `remotefx_only()` cuts the list back.
   RemoteFX is lossy, so tests compare colours with a tolerance.
+- The RDP pointer. A host does not draw its pointer into the picture: it
+  says what the pointer looks like, and names a shape it has sent before
+  by its place in a cache the client keeps (so on a real host nearly every
+  change is "cached pointer N"). `enable_server_pointer: true` with
+  `pointer_software_rendering: false` makes IronRDP decode that and hand
+  it out as session outputs; with the first off (as it was up to 0.5.0)
+  every pointer message is dropped and the Mac's arrow is all there is,
+  which the owner reported as "the cursor does not change to a double
+  arrow and I have to guess where the border is". A cached shape arrives
+  as "hidden" followed by the shape, so `pointer_change` takes only the
+  last pointer output of a batch and `RdpBridge` passes on only the latest
+  change. `pointer_shape` refuses what a server may not send (more than
+  384 pixels a side, pixels that do not match the size). In the app the
+  cursor is set three ways and all three are needed: a cursor rect (the
+  mouse comes into the pane), `cursorUpdate` from the tracking area, and
+  `set()` at the moment of a change when the mouse is already over the
+  pane (the usual case: the mouse crosses a window's edge inside the
+  desktop). A shape is in desktop pixels, so the cursor's size in points
+  is its size divided by `desktopScale`. The cache is the session's:
+  after a reactivation or a reconnect it is empty, a real host sends its
+  shapes again, and a test server has to (`Observed::activations`; the
+  example server once kept "already sent" across sessions, and the second
+  session's cached pointer was not found and stayed hidden). In `NSLog`,
+  a line that holds a percent sign goes in as an argument (`"%@"`).
 - RDP frames. The session thread copies changed regions into an IOSurface
   it creates (`FrameSurface`) and passes only the surface's ID to Swift,
   which finds it with `IOSurfaceLookup` (works inside the process; the
@@ -628,14 +675,17 @@ as `Toolbox-*.ips` (JSON: header line, then body with `threads[].frames`).
 A real Windows RDP host for anything new in 0.3.0: the graphics pipeline
 (which codecs Windows picks, whether a resize comes as a graphics reset or
 a reactivation, colours of real H.264), clipboard text, and pasting files
-into Explorer. All of it is tested against IronRDP's server only. Also a
+into Explorer. All of it is tested against IronRDP's server only. The
+same goes for the remote pointer (2026-12-02): which shapes Windows sends
+and at which sizes, and how its inverting text pointer looks as the
+black-and-white pattern IronRDP makes of inverted pixels. Also a
 real VNC server and Touch ID on a certificate-signed build.
 
 ## Ideas not started
 
 RDP: files from the remote desktop to the Mac, pictures on the clipboard,
-audio, a client-side pointer (the host's cursor shapes; today the Mac's
-arrow is all there is), ⌘C/⌘V mapped to Ctrl in a session, per-connection
+audio, following a host that moves the pointer itself (the message is
+ignored), ⌘C/⌘V mapped to Ctrl in a session, per-connection
 certificate verification. Local terminals: entries in the tree with a name,
 a folder to start in and a command (needs a security review first, see the
 2026-11-24 addendum), entitlements so programs in a release build's
@@ -651,6 +701,71 @@ kept for the key badge and the spinner when neither shows (names are cut
 38 points early in a narrow sidebar).
 
 ## Current state (update in every commit)
+
+As of 2026-12-03, on `main`. **The remote desktop's pointer is committed
+and pushed, not released**: the published version is still 0.5.0, and
+`VERSION` still says so, so a build from this commit reads 0.5.0 with a
+higher build number. A release wants a version bump, release notes, and
+on the desktop Mac the update key first (see 0.5.0 below). Of the three
+things this work started from, one is done, one is waiting for an answer
+and one for a yes.
+
+The owner reported three things in one message (2026-12-02): in a remote
+desktop the cursor never turns into the double arrow at a window's edge
+("I have to guess where the border is"); "local to remote clipboard is
+still not working on the mac"; and passwords the user typed in
+(credentials, and connections with their own username and password)
+should be shown as dots with an eye to reveal them.
+
+- **The cursor: done, in this commit.** Cause and what was built are
+  in the invariants (the RDP pointer); `--demo-pointer` and the test
+  server's `--pointers` are the check. `make test`: 77 (one end-to-end
+  test and four unit tests are new), clippy clean. Seen in the app
+  against the local server, as a second instance in front, over the
+  graphics pipeline: the four `pointer-check:` lines as described under
+  the end-to-end checks, in two sessions against one server, and the
+  cursor's picture from `--snapshot` (two arrows, white with a black
+  outline, the right way up). Not seen: a mouse that moves, and a
+  Windows host. The owner was asked to try it against a real host from
+  `build/Toolbox.app`.
+- **The clipboard: not reproduced, cause not known.** What was ruled
+  out, on 0.5.0's code against the local server and with no
+  `--assume-keyboard` (the first time the real focus rule was exercised;
+  0.3.0's check ran on a locked screen): text copied while the session
+  has the keyboard is announced within the half second and handed over;
+  text copied while another app is in front is not announced until
+  Toolbox is back in front, then announced and handed over. So the pane
+  and the core do what they were written to do against a server that
+  follows the specification, and what is left is what only a Windows
+  host or the owner's own steps show. Suspects, most likely first:
+  (1) the paste key: ⌘V in a session goes out as Win+V, not Ctrl+V
+  (Microsoft's client and Royal TSX turn ⌘C/⌘V/⌘X/⌘A/⌘Z into Ctrl); on
+  a Windows server Win+V does nothing; (2) pasting at a logon or UAC
+  prompt, where no client's clipboard reaches; (3) an offer that Windows
+  cancels without the user copying anything: any format list from the
+  host voids the Mac's offer (`RemoteCopied`, asserted in
+  `clipboard_text_goes_both_ways`: "an offer made before it no longer
+  stands"), a second Monitor Ready makes the client announce an empty
+  list, and in both cases the app offers again only when the Mac's
+  clipboard changes; (4) a handshake that never reaches Ready on a real
+  host (then the other direction is dead too). There is nothing to read
+  after the fact: the core's `log::` lines go nowhere in the app (no
+  logger is installed). The owner was asked to walk through one failing
+  attempt (what was copied, where it was pasted, with which keys, and
+  whether Windows to Mac works). If that does not settle it, the next
+  step is a build that writes a trace of the clipboard channel (sizes and
+  format numbers, never contents) for one attempt against a real host.
+- **Showing passwords: proposed, waiting for the owner's yes.** In the
+  credential editor (password, key passphrase), the connection editor
+  ("Specify username and password", every type) and the Active Directory
+  provider's typed-in accounts: a stored password shows as dots, an eye
+  beside the field shows it, and showing a stored one asks for Touch ID
+  each time even when the vault is open (it stays open for the whole
+  launch). Typing replaces it as today. Credentials kept in 1Password
+  have nothing here to show. Nothing of this is written yet.
+
+While checking, test text was put on the Mac's clipboard twice
+(`pbcopy`); it was empty before and was emptied again.
 
 **Toolbox 0.5.0 (build 21) is published** as GitHub Release `v0.5.0`
 (2026-11-24, from the laptop); the tag is on `f6a3e81`. It is the first

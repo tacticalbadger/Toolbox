@@ -9,8 +9,9 @@
 //! fill, then one H.264 picture in the top-left corner (the test stream of
 //! `tests/data/quadrants.h264`), and resizes as a graphics reset. Its
 //! clipboard can be driven from a test to play the remote side of a copy
-//! or a paste.
+//! or a paste, and so can the look of its pointer.
 
+use std::collections::VecDeque;
 use std::net::{SocketAddr, TcpListener};
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::sync::{Arc, Mutex};
@@ -28,7 +29,8 @@ use ironrdp::pdu::geometry::ExclusiveRectangle;
 use ironrdp::server::{
     BitmapUpdate, CliprdrServerFactory, Credentials, DisplayContext, DisplayUpdate, EgfxServerMessage, GfxContext,
     GfxServerFactory, GfxServerHandle, KeyboardEvent, MouseEvent, PixelFormat, RdpServer, RdpServerDisplay,
-    RdpServerDisplayUpdates, RdpServerInputHandler, ServerEvent, ServerEventSender, ServerResult, TlsIdentityCtx,
+    RGBAPointer, RdpServerDisplayUpdates, RdpServerInputHandler, ServerEvent, ServerEventSender, ServerResult,
+    TlsIdentityCtx,
 };
 use ironrdp_egfx::pdu::{Avc420Region, CapabilitiesAdvertisePdu, CapabilitySet};
 use ironrdp_egfx::server::GraphicsPipelineHandler;
@@ -47,6 +49,10 @@ fn h264_key_frame() -> &'static [u8] {
 /// Everything the server saw from the client.
 #[derive(Debug, Default)]
 pub struct Observed {
+    /// How often a client's session started or started over (a resize
+    /// without the graphics pipeline does that). Each time the client
+    /// begins with no pointer shapes kept.
+    pub activations: u32,
     pub keys: Vec<KeyboardEvent>,
     pub mouse: Vec<MouseEvent>,
     pub layouts: Vec<(u32, u32)>,
@@ -97,11 +103,30 @@ impl Default for TestServerConfig {
 /// The server's event queue, once it is running.
 type EventSender = Arc<Mutex<Option<mpsc::UnboundedSender<ServerEvent>>>>;
 
+/// Pointer updates waiting to go out with the display's.
+#[derive(Default)]
+struct PointerQueue {
+    updates: Mutex<VecDeque<DisplayUpdate>>,
+    wake: tokio::sync::Notify,
+}
+
+impl PointerQueue {
+    fn push(&self, update: DisplayUpdate) {
+        self.updates.lock().unwrap().push_back(update);
+        self.wake.notify_one();
+    }
+
+    fn next(&self) -> Option<DisplayUpdate> {
+        self.updates.lock().unwrap().pop_front()
+    }
+}
+
 pub struct TestServer {
     pub addr: SocketAddr,
     pub observed: Arc<Mutex<Observed>>,
     events: EventSender,
     clipboard: Arc<Mutex<RemoteClipboard>>,
+    pointers: Arc<PointerQueue>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
     _tls_dir: tempfile::TempDir,
@@ -165,6 +190,42 @@ impl TestServer {
             requested_size,
             data_id: None,
         }));
+    }
+
+    /// Gives the pointer a shape, as a desktop does when the pointer is
+    /// over the edge of a window. `rgba` holds `height` rows of `width`
+    /// pixels, top row first. The client is to keep the shape as
+    /// `cache_index`.
+    pub fn pointer_shape(&self, cache_index: u16, width: u16, height: u16, hotspot: (u16, u16), rgba: &[u8]) {
+        // On the wire the rows run bottom to top and the pixels are BGRA.
+        let data = rgba
+            .chunks_exact(usize::from(width) * 4)
+            .rev()
+            .flat_map(|row| row.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]))
+            .collect();
+        self.pointers.push(DisplayUpdate::RGBAPointer(RGBAPointer {
+            cache_index,
+            width,
+            height,
+            hot_x: hotspot.0,
+            hot_y: hotspot.1,
+            data,
+        }));
+    }
+
+    /// Goes back to a shape sent before, by the place the client keeps it
+    /// in. This is how a desktop names every shape but a new one.
+    pub fn pointer_cached(&self, cache_index: u16) {
+        self.pointers.push(DisplayUpdate::CachedPointer(cache_index));
+    }
+
+    pub fn pointer_hidden(&self) {
+        self.pointers.push(DisplayUpdate::HidePointer);
+    }
+
+    /// Goes back to the standard arrow.
+    pub fn pointer_default(&self) {
+        self.pointers.push(DisplayUpdate::DefaultPointer);
     }
 }
 
@@ -352,6 +413,7 @@ struct Display {
     fill: [u8; 4],
     observed: Arc<Mutex<Observed>>,
     events: EventSender,
+    pointers: Arc<PointerQueue>,
     resize_tx: mpsc::UnboundedSender<DesktopSize>,
     resize_rx: Option<mpsc::UnboundedReceiver<DesktopSize>>,
 }
@@ -363,6 +425,7 @@ impl RdpServerDisplay for Display {
     }
 
     async fn updates(&mut self, ctx: DisplayContext) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
+        self.observed.lock().unwrap().activations += 1;
         let rx = self.resize_rx.take().unwrap_or_else(|| {
             let (tx, rx) = mpsc::unbounded_channel();
             self.resize_tx = tx;
@@ -376,6 +439,7 @@ impl RdpServerDisplay for Display {
             tick: 0,
             observed: self.observed.clone(),
             events: self.events.clone(),
+            pointers: self.pointers.clone(),
             graphics: ctx.gfx_handle,
             surface: None,
         }))
@@ -403,6 +467,7 @@ struct Updates {
     tick: u32,
     observed: Arc<Mutex<Observed>>,
     events: EventSender,
+    pointers: Arc<PointerQueue>,
     /// The graphics pipeline, when the server offers it.
     graphics: Option<GfxServerHandle>,
     /// The pipeline surface that is the desktop, once the client took the
@@ -511,13 +576,17 @@ impl Updates {
         self.flush_graphics(graphics);
     }
 
-    /// The desktop over the graphics pipeline. Returns only when the
-    /// connection is over.
+    /// The desktop over the graphics pipeline. Returns when the connection
+    /// is over, or with a pointer update, which goes out beside the
+    /// pipeline; the next call carries on.
     async fn run_graphics(&mut self, graphics: GfxServerHandle) -> ServerResult<Option<DisplayUpdate>> {
         if self.surface.is_none() {
             self.paint_desktop(&graphics, false);
         }
         loop {
+            if let Some(pointer) = self.pointers.next() {
+                return Ok(Some(pointer));
+            }
             tokio::select! {
                 resized = self.resize_rx.recv() => {
                     if resized.is_none() {
@@ -525,6 +594,7 @@ impl Updates {
                     }
                     self.paint_desktop(&graphics, true);
                 }
+                _ = self.pointers.wake.notified() => {}
                 _ = tokio::time::sleep(Duration::from_millis(400)) => {
                     let size = *self.size.lock().unwrap();
                     let (x, y, width, height, color) = self.next_block(size, H264_PICTURE_SIZE.1 + 8);
@@ -558,21 +628,27 @@ impl RdpServerDisplayUpdates for Updates {
             let size = *self.size.lock().unwrap();
             return Ok(Some(self.bitmap(0, 0, size.width, size.height, self.fill)));
         }
-        tokio::select! {
-            resized = self.resize_rx.recv() => {
-                match resized {
-                    Some(size) => {
-                        self.sent_full = false;
-                        Ok(Some(DisplayUpdate::Resize(size)))
-                    }
-                    None => Ok(None),
-                }
+        loop {
+            if let Some(pointer) = self.pointers.next() {
+                return Ok(Some(pointer));
             }
-            _ = tokio::time::sleep(Duration::from_millis(400)) => {
-                // A wandering block so a viewer can see updates flowing.
-                let size = *self.size.lock().unwrap();
-                let (x, y, width, height, color) = self.next_block(size, 0);
-                Ok(Some(self.bitmap(x, y, width, height, color)))
+            tokio::select! {
+                resized = self.resize_rx.recv() => {
+                    return match resized {
+                        Some(size) => {
+                            self.sent_full = false;
+                            Ok(Some(DisplayUpdate::Resize(size)))
+                        }
+                        None => Ok(None),
+                    };
+                }
+                _ = self.pointers.wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(400)) => {
+                    // A wandering block so a viewer can see updates flowing.
+                    let size = *self.size.lock().unwrap();
+                    let (x, y, width, height, color) = self.next_block(size, 0);
+                    return Ok(Some(self.bitmap(x, y, width, height, color)));
+                }
             }
         }
     }
@@ -609,6 +685,7 @@ pub async fn start_on(
     };
     let (resize_tx, resize_rx) = mpsc::unbounded_channel();
     let events: EventSender = Arc::new(Mutex::new(None));
+    let pointers = Arc::new(PointerQueue::default());
     let display = Display {
         size: Arc::new(Mutex::new(DesktopSize {
             width: config.width,
@@ -617,6 +694,7 @@ pub async fn start_on(
         fill: config.fill,
         observed: observed.clone(),
         events: events.clone(),
+        pointers: pointers.clone(),
         resize_tx,
         resize_rx: Some(resize_rx),
     };
@@ -681,6 +759,7 @@ pub async fn start_on(
         observed,
         events,
         clipboard,
+        pointers,
         stop: Some(stop_tx),
         thread: Some(thread),
         _tls_dir: tls_dir,

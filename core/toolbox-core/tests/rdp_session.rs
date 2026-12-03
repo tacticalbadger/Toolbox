@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use toolbox_core::rdp_test_server::{self, TestServer, TestServerConfig, H264_PICTURE_SIZE};
-use toolbox_core::{RdpConfig, RdpListener, RdpMouseButton, RdpSession};
+use toolbox_core::{RdpConfig, RdpListener, RdpMouseButton, RdpPointer, RdpSession};
 
 #[derive(Default)]
 struct Seen {
@@ -14,6 +14,7 @@ struct Seen {
     connected: Mutex<Option<(u16, u16, u32)>>,
     resized: Mutex<Option<(u16, u16, u32)>>,
     regions: Mutex<Vec<(u16, u16, u16, u16)>>,
+    pointers: Mutex<Vec<RdpPointer>>,
     errors: Mutex<Vec<String>>,
     closed: AtomicBool,
     clean: AtomicBool,
@@ -52,6 +53,9 @@ impl RdpListener for Recorder {
     }
     fn on_region_updated(&self, x: u16, y: u16, width: u16, height: u16) {
         self.0.regions.lock().unwrap().push((x, y, width, height));
+    }
+    fn on_pointer_changed(&self, pointer: RdpPointer) {
+        self.0.pointers.lock().unwrap().push(pointer);
     }
     fn on_error(&self, message: String) {
         self.0.errors.lock().unwrap().push(message);
@@ -406,6 +410,47 @@ fn compatible_graphics_ignore_the_pipeline() {
     assert!(observed.graphics_capabilities.is_none());
     assert_eq!(observed.h264_frames, 0);
     drop(observed);
+    close(&session, &seen);
+}
+
+/// A desktop changes the pointer as it moves: two arrows at the edge of a
+/// window, a bar over text. The app is told each time, so it can show that
+/// as the Mac's cursor.
+#[test]
+fn the_remote_pointer_reaches_the_app() {
+    let (_rt, server) = start_server(TestServerConfig::default());
+    let (seen, session) = connect(config(server.addr, "secret"));
+    wait_until("connect", 20, || seen.connected.lock().unwrap().is_some());
+    let pointers = || seen.pointers.lock().unwrap().clone();
+
+    // Three pixels by two: red, green, blue over clear, half-clear white,
+    // black. The hot spot is the bottom right pixel.
+    #[rustfmt::skip]
+    let pixels = vec![
+        255, 0, 0, 255,   0, 255, 0, 255,       0, 0, 255, 255,
+        0, 0, 0, 0,       255, 255, 255, 128,   0, 0, 0, 255,
+    ];
+    let shape = RdpPointer::Shape {
+        width: 3,
+        height: 2,
+        hotspot_x: 2,
+        hotspot_y: 1,
+        rgba: pixels.clone(),
+    };
+    server.pointer_shape(4, 3, 2, (2, 1), &pixels);
+    wait_until("the shape", 10, || pointers().last() == Some(&shape));
+
+    server.pointer_hidden();
+    wait_until("the hidden pointer", 10, || pointers().last() == Some(&RdpPointer::Hidden));
+    server.pointer_default();
+    wait_until("the standard arrow", 10, || pointers().last() == Some(&RdpPointer::Default));
+
+    // A shape sent before is named by its place from then on. That is one
+    // change of the pointer, not a hidden pointer and then the shape.
+    server.pointer_cached(4);
+    wait_until("the shape again", 10, || pointers().last() == Some(&shape));
+    assert_eq!(pointers(), [shape.clone(), RdpPointer::Hidden, RdpPointer::Default, shape]);
+
     close(&session, &seen);
 }
 

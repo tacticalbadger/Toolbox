@@ -327,6 +327,11 @@ to Unlock Vault.
   picture stays up until the new desktop has been painted. The requested
   size is the pane's pixel size with the width rounded down to a multiple
   of 4, which every server accepts.
+- The Mac's cursor takes the shape the remote desktop gives its pointer:
+  two arrows at the edge of a window, a bar over text, a hand over a link.
+  A desktop is sent without a pointer drawn in it and says separately what
+  the pointer looks like; up to 0.5.0 that was thrown away and the Mac's
+  arrow was all there was.
 - The clipboard is shared with remote desktops: text in both directions,
   and files and folders copied on the Mac can be pasted on the remote
   desktop (copy in Finder, paste in the remote Explorer). The Mac's
@@ -360,7 +365,7 @@ setup and current state for whoever (or whatever) picks the project up.
 cd core
 cargo run --example echo_server --features test-support -- --key <openssh-private-key>   # SSH + SFTP on 127.0.0.1:2222, demo / secret
                                                        # add --exit-after <secs> to have shells log out on their own
-cargo run --example rdp_server --features test-support -- [--graphics-pipeline] [--paste] [--copy-text <text>]   # RDP on 127.0.0.1:3390, demo / secret
+cargo run --example rdp_server --features test-support -- [--graphics-pipeline] [--paste] [--copy-text <text>] [--pointers]   # RDP on 127.0.0.1:3390, demo / secret
 cargo run --example ftp_server --features test-support -- --port 2121 [--tls]            # FTP or FTPS, demo / secret
 ```
 
@@ -387,6 +392,8 @@ credential pickers with a search typed, `--snapshot <dir>` (with `--snapshot-aft
 pictures of its own windows and remote desktops plus a `snapshot.txt` report, which works without Screen Recording
 permission and with the screen locked, `--assume-keyboard` to treat remote desktop panes as having the keyboard
 when the app cannot be frontmost (clipboard checks on a locked screen; never for normal use),
+`--demo-pointer` to bring a remote desktop under the mouse and log the cursor the system shows over it
+(with the test server's `--pointers`),
 `--unlock-vault` to unlock the vault at launch and
 log the outcome, `TOOLBOX_KEYCHAIN_SERVICE` to use a separate Keychain item for the vault key, and
 the standard defaults override `-vaultRequiresAuth NO` to skip the Touch ID step for that run.
@@ -397,7 +404,7 @@ the standard defaults override `-vaultRequiresAuth NO` to skip the Touch ID step
 ## Next
 
 Files from a remote desktop back to the Mac and pictures on the shared
-clipboard, audio for RDP, a client-side RDP pointer, per-connection RDP
+clipboard, audio for RDP, per-connection RDP
 certificate verification, session restore, broadcast input, jump hosts and
 port forwards.
 

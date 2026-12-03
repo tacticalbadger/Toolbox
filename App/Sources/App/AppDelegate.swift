@@ -201,6 +201,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 NSLog("--demo-filter-paste: no connection named \(wanted)")
             }
         }
+        // Testing aid: after 4 s, bring a remote desktop under the mouse and
+        // log the cursor the system shows over it (see PointerCheck).
+        if args.contains("--demo-pointer") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                PointerCheck.run()
+            }
+        }
         // Testing aid: split the focused pane shortly after launch, which
         // resizes what is in it.
         if args.contains("--demo-split") {
