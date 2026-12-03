@@ -722,3 +722,35 @@ Not verified: any of it against a real Windows host (which shapes it
 sends at which sizes, and how the inverting pointers Windows still uses
 for text look once IronRDP has turned their inverted pixels into a
 black-and-white pattern).
+
+## Addendum — 2026-12-03: the first update between two published releases (0.5.1)
+
+Nothing in the updater changed for 0.5.1; this records what the 0.5.0
+addendum lists as not verified and could not be seen before a second
+release existed.
+
+*Seen, before publishing:* the rehearsal's five checks against the
+notarized 0.5.1 build (an update installed; nothing offered to the
+updated copy; an altered archive and an altered feed each refused as
+improperly signed; the same feed 21 days on read with restrictions and
+nothing downloaded). The 0.5.1 bundle carries the feed address and the
+public key that 0.5.0 carries, asks for a signed feed and for
+verification before extraction, has no entitlements and no XPC services.
+
+*Seen, after publishing:* the app from the published 0.5.0 archive
+(checked against that release's `SHA256SUMS`) read the real feed and took
+0.5.1. One thing about that copy was not as published: its bundle
+identifier, so that its preferences were not the user's own, which means
+it was signed again. Its code, its version, its Sparkle and the key it
+trusts were 0.5.0's. It ran in the background against the test fixture
+with `--updater-feed` naming the real feed. It found 0.5.1, downloaded
+the published zip, verified it, and after it quit the copy on disk was
+the published app: the same files as in the zip byte for byte, its
+signature valid, its notarization ticket in place, accepted by Gatekeeper
+as "Notarized Developer ID".
+
+Still not verified: the update taken by a copy installed in
+`/Applications` and by clicks (the update window, Install Update, the
+restart), an update of a copy in a folder the user cannot write to, what
+follows Install Update for a feed read under the 20-day exception, and
+the way back from a lost key.

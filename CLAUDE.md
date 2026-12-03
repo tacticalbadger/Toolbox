@@ -702,20 +702,89 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-03, on `main`. **0.5.1 is being released from the laptop.**
-The owner asked for it that day ("a new release needs to be built and
+As of 2026-12-03, on `main`. **Toolbox 0.5.1 (build 24) is published** as
+GitHub Release `v0.5.1` (from the laptop); the tag is on `a0b39f5`. It is
+0.5.0 plus the remote desktop's pointer and nothing else, and it is the
+first version that reaches installed copies through the updater. The
+owner asked for it that day ("a new release needs to be built and
 pushed"), the day after the pointer work was pushed from the desktop Mac.
-This commit sets `VERSION` to 0.5.1 and adds
-`docs/release-notes/0.5.1.md`; `make release` and `make publish` come
-after it, and the commit after this one records how they went. If that
-commit is missing, `gh release list` says whether 0.5.1 was published.
-0.5.1 is 0.5.0 plus the remote desktop's pointer and nothing else. The
-laptop was ready for it as it stood: Developer ID identity, the
-`toolbox-notary` profile (still valid, no new app password needed), the
-update key (its public half the one in `update-config.sh`) and `gh`.
-`make core && make app && make test` on the laptop before the version
-changed: 77 tests. Of the three things the pointer work started from, one
-is done, one is waiting for an answer and one for a yes.
+The laptop was ready as it stood: Developer ID identity, the
+`toolbox-notary` profile (still valid; no new app password was needed),
+the update key (its public half the one in `update-config.sh`) and `gh`.
+The version is 0.5.1 and not 0.6.0 by the session's choice, on the
+pattern of 0.3.1 (one fix to something the owner reported); the owner was
+told.
+
+- Before the version changed, on the laptop: `make core && make app &&
+  make test` (77), clippy clean, and the debug build as a second instance
+  in the background against the local servers started with `--pointers`.
+- `make release`: signed, notarized (app and disk image both accepted),
+  stapled, the zip signed with the update key, the feed written and its
+  signature checked against the key in the app.
+- Before publishing, on a quarantined copy of the disk image: Gatekeeper
+  accepts the image and the app in it ("Notarized Developer ID"), both
+  tickets stapled, hardened runtime on five executables and no
+  entitlement on any, no string and no text file naming the build Mac, no
+  XPC services, the feed address and the update key of 0.5.0, version
+  0.5.1 (24), 56 files. The app copied out of that image ran against the
+  fixture and the local servers: RDP with the H.264 picture, SSH, a file
+  browser and a local terminal, each in a tab. The RDP pane's line in
+  `snapshot.txt` ends `pointer=32x32@16,16 cursor=16x16pt` and
+  `pointer-1.png` shows the two arrows (the server sends that shape when
+  a session starts; the desktop is at 200%, so 32 pixels are 16 points).
+  This needs no app in front, unlike `--demo-pointer`, and is enough to
+  say that a host's shape reaches the pane in a given build. The
+  rehearsal passed against the notarized build, all five checks.
+- After publishing: the four files downloaded back from the release match
+  `SHA256SUMS` and the local files byte for byte; the release is the
+  latest and not a draft; the tag points at the commit it was built from;
+  the feed served at `releases/latest/download/appcast.xml` (two
+  redirects) is the file that was built.
+- **An update between two published releases has now been seen**, which
+  0.5.0's record below lists as not verified. The app from the published
+  `Toolbox-0.5.0.zip` (checked against that release's `SHA256SUMS`),
+  given a bundle identifier of its own and signed again so that its
+  preferences are not the owner's, was started in the background against
+  the fixture with `--updater-feed` naming the real feed, `--demo-update`
+  and the rehearsal's two `-SU…` switches. Its code, its version, its
+  Sparkle and the key it trusts were 0.5.0's. It found 0.5.1 (24),
+  downloaded the published zip, verified it, and once it had quit the
+  copy on disk was the published app: the same 56 files as in the zip
+  byte for byte, the real bundle identifier again, signature valid,
+  ticket stapled, "Notarized Developer ID". The updated copy was not
+  started: it is the real app under the real identifier, and a look for
+  updates from it would write to the owner's preferences. To repeat this
+  at the next release, put the previous release's zip aside before `make
+  release` (which empties `build/release`) or download it from the
+  release page, and remove afterwards what the relabelled copy kept in
+  `~/Library` under its identifier. `docs/SECURITY-REVIEW.md` has an
+  addendum for it.
+
+Still not verified: the update as a real installed copy takes it, by
+clicks (the update window, Install Update, the restart). The copy in
+`/Applications` on the laptop was 0.5.0 on 2026-12-03, so it is offered
+0.5.1 at its next daily look or from Check for Updates…, and the owner
+was asked to say how that went. Also an update of a copy in a folder the
+user cannot write to, what follows Install Update for a feed read under
+the 20-day rule, and the way back from a lost key. And the pointer
+against a Windows host with a mouse that moves, which the owner can now
+try from 0.5.1 itself.
+
+Afterwards, on the laptop: the app bundle was removed from `build/` (the
+release was on GitHub and no Toolbox was running), by the rule the owner
+wrote for this Mac; `build/release/` (the 0.5.1 files) and the fixture
+are still there, and the scratch copies are gone. The checks above were
+run from three small scripts written for the session and not kept (the
+disk image as a quarantined download, a `--snapshot` run of a given
+bundle against the fixture, the real update); the owner was offered to
+have them put into `tools/e2e/`. One of them repeated a mistake these
+notes warn about: a `grep` that finds nothing ends a pipeline under
+`pipefail`, and the script stopped after its fifteenth check without
+saying so. Count the lines a check script prints.
+
+**The pointer work (2026-12-02, from the desktop Mac), which 0.5.1
+carries.** Of the three things it started from, one is done, one is
+waiting for an answer and one for a yes.
 
 The owner reported three things in one message (2026-12-02): in a remote
 desktop the cursor never turns into the double arrow at a window's edge
@@ -734,7 +803,7 @@ should be shown as dots with an eye to reveal them.
   cursor's picture from `--snapshot` (two arrows, white with a black
   outline, the right way up). Not seen: a mouse that moves, and a
   Windows host. The owner was asked to try it against a real host from
-  `build/Toolbox.app`.
+  `build/Toolbox.app`; since 2026-12-03 that is 0.5.1.
 - **The clipboard: not reproduced, cause not known.** What was ruled
   out, on 0.5.0's code against the local server and with no
   `--assume-keyboard` (the first time the real focus rule was exercised;
@@ -872,8 +941,8 @@ for the laptop is to delete the app bundle and leave the rest of `build/`
 unless asked, and removing the whole folder, as the release flow at the
 end of this file says, was refused by the session's permission mode then.
 The owner can say which they want there. The copy in `/Applications` on
-the laptop is still 0.2.0 and has no updater: 0.5.0 is installed from the
-Releases page once, there as everywhere.
+the laptop was 0.2.0 that day, with no updater; the owner has installed
+0.5.0 there since (seen 2026-12-03).
 
 Found on the way and not done: the app ships Sparkle's license text and
 no other third party's. SwiftTerm, RoyalVNCKit and the crates the core is
@@ -1158,5 +1227,9 @@ asking** (the owner's standing instruction since 2026-11-23: "always
 remove builds after they're pushed to releases"; they install from the
 Releases page). Do the checks that need the local files first: the
 quarantined copy of the DMG, the download compared with the local file, a
-run of the release build. The compile caches (`core/target`, `App/.build`)
-stay.
+run of the release build, the rehearsal against it, and after publishing
+the previous release's app taking the update from the real feed (the
+0.5.1 record above says how; its zip has to be put aside before `make
+release`). The compile caches (`core/target`, `App/.build`) stay. On the
+laptop the owner's own rule is narrower (the app bundle only), and that
+is what has been done there since 0.4.0.
