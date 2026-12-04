@@ -607,6 +607,19 @@ as `Toolbox-*.ips` (JSON: header line, then body with `threads[].frames`).
   host's code on only as its description, so the sign-out is recognised
   by comparing descriptions; a wording change there cannot break it
   unnoticed (`a_sign_out_is_the_one_end_by_the_host_that_was_meant`).
+  A host's reason reaches the app only if the client gets to read it. A
+  write of the client's that arrives after the host has closed is met
+  with a reset, and the session then ends as "connection lost" (a write
+  that failed, or a stream that was closed), with the reason unread; a
+  probe with plain sockets showed that macOS keeps it readable after the
+  reset, so it is the stream above the socket or the session loop that
+  gives up, and which of the two was not found out. IronRDP's server
+  closes at once after naming its reason (its own code waits for the
+  client in the one case of a redirect, for this reason), and a client is
+  still answering it about the dynamic channels for a moment after
+  "connected". A test that has the server end a session starts from
+  `live_session` in `tests/rdp_session.rs`, which waits a second for
+  that; without it about one run in three failed on the laptop.
 - Reconnecting (`WorkspaceWindowController.reconnect`) keeps the pane and
   its view and starts the session again in it: `prepareToReconnect(as:)`
   on the view drops the old session (its bridge detached first, so
@@ -938,7 +951,9 @@ includes the question before a password is shown).
 ## Ideas not started
 
 RDP: files from the remote desktop to the Mac, pictures on the clipboard,
-audio, following a host that moves the pointer itself (the message is
+audio, a host's reason for ending a session kept when the client is
+writing at that moment (today it is lost and the pane says "connection
+lost"; see the invariant on session ends), following a host that moves the pointer itself (the message is
 ignored), more ⌘ shortcuts as Control ones (⌘F, ⌘S, ⌘N are Windows
 shortcuts today, as before), ⌘-Space and other shortcuts macOS takes
 before the app sees them (⌘ then comes up alone and the Start menu
@@ -963,12 +978,52 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-04, on `main`, from the desktop Mac. **Reconnecting a
-session and a window of its own for a tab dragged out are committed and
-pushed, and not released: `VERSION` is still 0.6.0**, so installed copies
-are offered nothing new. The owner read the report and asked for the
-commit ("commit and push the changes"); a version, release notes
-(`docs/release-notes/`) and a release wait on their word. They had not
+As of 2026-12-04, afternoon, on `main`. **0.6.1 is being released from
+the laptop**: reconnecting a session and a window of its own for a tab
+dragged out, which were committed from the desktop Mac that day without a
+version. The owner pulled them on the laptop and asked for the release
+("build and publish release 0.6.01", which the session read as 0.6.1 and
+said so). This commit sets `VERSION` to 0.6.1, adds
+`docs/release-notes/0.6.1.md` and steadies three tests (next paragraph);
+`make release` and `make publish` come after it, and the commit after
+this one records how they went. If that commit is missing, `gh release
+list` says whether 0.6.1 was published. The number is the owner's. On the
+laptop before the version changed: `make core && make app && make test`
+(102), clippy clean, and the debug build as a second instance in the
+background against the local servers: a remote desktop its host ended
+(`--end-after 8`) and an SSH connection whose server was stopped, both
+"over" with the pane's menu in the `reconnect:` lines and both live again
+in the snapshot, the terminal with its old text above the new prompt; a
+tab taken out with `--demo-detach-tab` "sessions only" (picture: title
+bar, strip, desktop) beside two whole ones, and whole again after
+`--demo-rejoin-tabs`.
+
+**Three of the new tests failed on the laptop in about one run of
+`make test` in three. They pass now, and the app did not change.**
+`signing_out_is_a_clean_end`,
+`a_session_the_host_ends_is_left_to_be_reconnected` and
+`a_session_taken_over_by_another_connection_says_so` had the server end
+the session the moment the client said "connected", and were told
+"connection lost" where they expected the host's reason. What was seen:
+each passes alone (12 of 12); the whole file failed 11 runs of 25; in the
+failing runs the last thing the client did was answer the server about
+the dynamic channels, and the error was "the server closed the connection
+unexpectedly" (11 of 14) or a write that failed (broken pipe, reset; 3 of
+14); with a wait before the session is ended, 40 runs of 40 and then 60
+of 60. So: the client was still writing when the server, which closes as
+soon as it has named its reason, had already closed, and the reason was
+never read. `live_session` gives a session a second to finish starting;
+the invariant on session ends has the rest. The same can happen with a
+real host, and could before this version: one that ends a session while
+the client is writing (the mouse moving, pictures being acknowledged) may
+come out as a lost connection without the host's reason, and a sign-out
+as a failure whose pane stays. Such a pane can be reconnected like any
+other. Nothing was changed in the app for it on the day of a release;
+Ideas not started has the item, and the owner was told.
+
+How the two features came about, from the desktop Mac that morning. The
+owner read the report and asked for the commit ("commit and push the
+changes"). They had not
 yet said how the build did in their hands. The owner asked for "2 quality of
 life improvements": "the windows need a way to right-click and reconnect
 to a session that is disconnected or if the remote computer locks", and

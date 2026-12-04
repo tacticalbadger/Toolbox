@@ -756,10 +756,20 @@ fn unshareable_clipboard_files_are_reported() {
     close(&session, &seen);
 }
 
-/// A session up and showing its desktop.
+/// A session up and showing its desktop, and done with starting.
+///
+/// "Connected" comes first: for a moment after it the client is still
+/// answering the server about the channels they open. A server that ends
+/// the session in that moment has closed its side by the time an answer
+/// arrives, the answer is met with a reset, and the client is left with a
+/// write that failed or a connection that was closed, and never reads the
+/// reason that was sent ahead of it: "connection lost". Nothing the test
+/// can see marks the end of that exchange, so it is given time. About one
+/// run in three of this file failed on the laptop without it.
 fn live_session(server: &TestServer) -> (Arc<Seen>, Arc<RdpSession>) {
     let (seen, session) = connect(config(server.addr, "secret"));
     wait_until("connected", 20, || seen.size().is_some());
+    std::thread::sleep(Duration::from_secs(1));
     (seen, session)
 }
 
