@@ -978,25 +978,91 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-04, afternoon, on `main`. **0.6.1 is being released from
-the laptop**: reconnecting a session and a window of its own for a tab
-dragged out, which were committed from the desktop Mac that day without a
-version. The owner pulled them on the laptop and asked for the release
-("build and publish release 0.6.01", which the session read as 0.6.1 and
-said so). This commit sets `VERSION` to 0.6.1, adds
-`docs/release-notes/0.6.1.md` and steadies three tests (next paragraph);
-`make release` and `make publish` come after it, and the commit after
-this one records how they went. If that commit is missing, `gh release
-list` says whether 0.6.1 was published. The number is the owner's. On the
-laptop before the version changed: `make core && make app && make test`
-(102), clippy clean, and the debug build as a second instance in the
-background against the local servers: a remote desktop its host ended
-(`--end-after 8`) and an SSH connection whose server was stopped, both
-"over" with the pane's menu in the `reconnect:` lines and both live again
-in the snapshot, the terminal with its old text above the new prompt; a
-tab taken out with `--demo-detach-tab` "sessions only" (picture: title
-bar, strip, desktop) beside two whole ones, and whole again after
-`--demo-rejoin-tabs`.
+As of 2026-12-04, afternoon, on `main`. **Toolbox 0.6.1 (build 30) is
+published** as GitHub Release `v0.6.1` (from the laptop); the tag is on
+`318bd34`. It is 0.6.0 plus reconnecting a session, the change in which
+ends keep a pane, and a window of its own for a tab dragged out, which
+were committed from the desktop Mac that day without a version. The owner
+pulled them on the laptop and asked for the release ("build and publish
+release 0.6.01", which the session read as 0.6.1 and said so; the number
+is the owner's). They had asked once before that day, when GitHub held
+nothing newer than the record of 0.6.0, and nothing was built then: when
+`git log v<last>..origin/main` shows a notes commit and no more, there is
+nothing to release. **Nothing in 0.6.1 has been tried against a real
+host, and it is what installed copies are now offered.**
+
+- Before the version changed, on the laptop: `make core && make app &&
+  make test` (102, once the three tests of the next paragraph were
+  steadied), clippy clean, and the debug build as a second instance in
+  the background against the local servers, with the results the
+  release build gave afterwards (below).
+- `make release`: signed, notarized (app and disk image both accepted),
+  stapled, the zip signed with the update key, the feed written and its
+  signature checked against the key in the app. Its log has 74 warnings
+  about precompiled modules not found under `/toolbox/App/.build` (the
+  path a release build's sources are rewritten to); the build completes
+  and the app runs. Whether earlier releases printed them was not
+  written down.
+- Before publishing, on a quarantined copy of the disk image: 21 checks,
+  all passed (Gatekeeper on the image and on the app in it, both tickets,
+  hardened runtime on five executables of one team and no entitlement on
+  any, nothing naming the build Mac, no XPC services, the feed address
+  and the update key of 0.5.0, a signed feed required), version 0.6.1
+  (30), 56 files. The app copied out of that image, against the fixture
+  and the local servers: RDP, SSH, a file browser over SFTP and a local
+  terminal, each in a tab; the second of three tabs taken out with
+  `--demo-detach-tab`, "sessions only" beside two whole ones, and all
+  three whole after `--demo-rejoin-tabs`; a remote desktop its host ended
+  (`--end-after 8`) and an SSH connection whose server was stopped, each
+  "(not live) (to reconnect)" in the snapshot, the desktop's last picture
+  darkened under "The host ended the session. The idle session limit
+  timer on the server has elapsed." and "Right-click to reconnect."
+  (seen in the window's picture); and with `--demo-reconnect` both "over"
+  with the pane's menu in the log, then live again, the desktop as
+  `log=s2`, the terminal with its old text above the new prompt. The
+  rehearsal passed against the notarized build, all five checks.
+- After publishing: the four files downloaded back from the release match
+  `SHA256SUMS` and the local files byte for byte; the release is the
+  latest and not a draft; the tag is on the commit that set the version;
+  the feed served at `releases/latest/download/appcast.xml` is the file
+  that was built.
+- A real update, in the way the 0.5.1 record describes: the app from the
+  published `Toolbox-0.6.0.zip` (put aside before `make release` and
+  checked against its `SHA256SUMS`), under a bundle identifier of its
+  own, read the real feed, found 0.6.1 (30), downloaded and verified the
+  published zip, and after quitting it was the published app: the same
+  56 files byte for byte, the same 5 links and 55 folders, signature
+  valid, ticket stapled, "Notarized Developer ID".
+
+Still not verified, beyond what the commit of the two features lists
+(further down): an update taken by an installed copy, by clicks. The
+owner's copy in `/Applications` on the laptop was 0.6.0 (27) that day
+and ran throughout; the afternoon before it was 0.5.0. Whether it got
+there through the updater or by a download was asked and is not known
+yet. It is offered 0.6.1 from now on.
+
+Afterwards, on the laptop: **`build/Toolbox.app` is still there**, the
+notarized 0.6.1 build, against the owner's rule for this Mac. The session
+had put its removal into a clean-up script with others; Claude Code's
+safety check refused the script as a whole and forbids sending a refused
+removal again in another form, so the owner was asked to remove the
+bundle, and the scratch copies of the app with it. `build/release/` (the
+0.6.1 files) and the fixture are there as after every release from the
+laptop. The relabelled copies left nothing in `~/Library`, no Keychain
+item was made for the fixture, the test servers are stopped, the
+clipboard was not used, and nothing came to the front: every instance
+ran in the background and was stopped by its own PID, and the owner's
+copy was not touched.
+
+Three things from this run for the next one. A removal goes out as a
+command of its own with the path written out, never inside `bash -c` or
+with a variable for the target. `diff -r` on two app bundles follows the
+linked folders in Sparkle's framework and prints six "Directory loop
+detected" lines, which a check that counts lines takes for differences:
+compare lists of hashes, links and folders instead. And the check scripts
+(the disk image as a quarantined download, a run of a given bundle
+against the fixture, what GitHub serves, the real update) were once more
+written in the session's scratch folder and are not in the repository.
 
 **Three of the new tests failed on the laptop in about one run of
 `make test` in three. They pass now, and the app did not change.**
