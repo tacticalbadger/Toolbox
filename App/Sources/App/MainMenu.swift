@@ -99,6 +99,9 @@ enum MainMenu {
         pane.addItem(withTitle: "Focus Next Pane", action: #selector(WorkspaceWindowController.focusNextPane(_:)), keyEquivalent: "]")
         pane.addItem(withTitle: "Focus Previous Pane", action: #selector(WorkspaceWindowController.focusPreviousPane(_:)), keyEquivalent: "[")
         pane.addItem(.separator())
+        let reconnect = pane.addItem(withTitle: "Reconnect", action: #selector(WorkspaceWindowController.reconnectPane(_:)), keyEquivalent: "r")
+        reconnect.keyEquivalentModifierMask = [.command, .control]
+        pane.addItem(.separator())
         let moveNew = pane.addItem(withTitle: "Move Pane to New Workspace", action: #selector(WorkspaceWindowController.movePaneToNewWorkspace(_:)), keyEquivalent: "m")
         moveNew.keyEquivalentModifierMask = [.command, .shift]
         let moveTo = NSMenuItem(title: "Move Pane to Workspace", action: nil, keyEquivalent: "")
@@ -114,6 +117,9 @@ enum MainMenu {
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         let rename = window.addItem(withTitle: "Rename Workspace…", action: #selector(WorkspaceWindowController.renameWorkspace(_:)), keyEquivalent: "r")
         rename.keyEquivalentModifierMask = [.command, .shift]
+        // For a workspace whose tab was dragged out: it has no tab bar left
+        // to drag it back by.
+        window.addItem(withTitle: "Move Window Back to Tabs", action: #selector(WorkspaceWindowController.rejoinTabs(_:)), keyEquivalent: "")
         window.addItem(.separator())
         window.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         main.addItem(submenu: window)

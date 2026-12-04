@@ -239,9 +239,22 @@ to Unlock Vault.
   on its middle to swap; drag a connection from the sidebar onto a pane the
   same way to open it in place. Divider positions are kept when panes come
   and go. Sessions follow their pane: terminals reflow and RDP desktops are
-  renegotiated at the new pixel size. A session that ends cleanly (RDP
-  sign-out, shell logout) closes its pane by itself; one that fails stays so
-  the message can be read.
+  renegotiated at the new pixel size. A session that you end (RDP
+  sign-out, shell logout) closes its pane by itself. Any other end leaves
+  the pane where it is, with the reason in it: a connection that failed or
+  was lost, and a remote desktop that its host ended (a time limit, another
+  connection taking the session over, an administrator).
+- Reconnect: right-click the strip above a session and choose Reconnect, or
+  Pane ▸ Reconnect (⌃⌘R). Once a session is over, a right-click anywhere in
+  its pane brings up the same menu, and the pane says so. The session is
+  connected again where it is, in the same tab or pane, by the connection
+  as it is saved now and with credentials found again as on a first
+  connect. It also works on a session that is running: a remote desktop
+  whose host has locked is back at the desktop without the password typed
+  at its lock screen, since a new connection signs in. A terminal keeps
+  what was on screen and its scrollback (a running shell is ended, after a
+  question); a file browser comes back in the folder it was showing. Not
+  for terminals on this Mac.
 - Every new session opens in a tab of its own: SSH, remote desktop, VNC,
   file transfer and local terminals alike. The tab goes to the end of the
   bar and is named after the session; the first session uses the empty
@@ -256,6 +269,16 @@ to Unlock Vault.
   its window. The bar stays visible; "+" or ⌘T adds an empty workspace.
   Double-click a tab (or press ⌘⇧R) to give it a name of your own; an empty
   name goes back to the automatic one.
+- A tab dragged out of the bar (or sent out with the tab's Move Tab to New
+  Window) is a window of its sessions only: the title bar with its three
+  buttons, and the sessions. No sidebar, no toolbar, no tab bar. The window
+  it came from keeps everything. Back among tabs it is a whole workspace
+  again: Window ▸ Move Window Back to Tabs (also in the menu of the strip
+  above the session) makes it the last tab of the workspace window in
+  front, and View ▸ Toggle Sidebar (⌃⌘S) gives it sidebar and toolbar back
+  where it is. A session opened while such a window is in front goes to
+  the workspace window, not into this one, and the window closes when its
+  last session does.
 - Each tab has the sidebar beside it. In a new session's tab it starts out
   as the sidebar the session was opened from: same width, same filter, same
   folders open, same selection and place in the list, so the next
@@ -391,6 +414,7 @@ cd core
 cargo run --example echo_server --features test-support -- --key <openssh-private-key>   # SSH + SFTP on 127.0.0.1:2222, demo / secret
                                                        # add --exit-after <secs> to have shells log out on their own
 cargo run --example rdp_server --features test-support -- [--graphics-pipeline] [--paste] [--copy-text <text>] [--pointers]   # RDP on 127.0.0.1:3390, demo / secret
+                                                       # add --end-after <secs> to have the host end sessions (idle limit), --sign-out-after <secs> for a sign-out
 cargo run --example ftp_server --features test-support -- --port 2121 [--tls]            # FTP or FTPS, demo / secret
 ```
 
@@ -420,6 +444,11 @@ when the app cannot be frontmost (clipboard checks on a locked screen; never for
 `--demo-pointer` to bring a remote desktop under the mouse and log the cursor the system shows over it
 (with the test server's `--pointers`),
 `--demo-rdp-keys` to press ⌘ shortcuts in a remote desktop (the test server's log names every key it sees),
+`--demo-reconnect <secs>` to log what a right-click in every pane comes to and then reconnect every session,
+`--demo-files-open <name>` to open that folder in the first file browser,
+`--demo-detach-tab <n>` to take that tab out of the bar as dragging it out does, `--demo-terminal-from <n>` to open a
+local terminal from that workspace, `--demo-toggle-sidebar <n>` to ask for its sidebar, `--demo-rejoin-tabs <n>` and
+`--demo-merge-windows` to put windows back into one, `--demo-menus` to log the menu bar,
 `--edit-credential <id|new>` to open that sheet at launch, `--demo-secrets <connection|credential|provider>` to
 store a password of each kind and open that editor on it (only in a run against a store named in the environment),
 with `-demoShowSecrets YES` to show what is stored as the eye would and `-demoHideSecrets YES` to hide it again,

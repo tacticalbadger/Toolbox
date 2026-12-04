@@ -70,6 +70,7 @@ directly and do not create feature branches unless they ask. The old
   (`Snapshot.swift`: the `--snapshot` aid; `FilterPasteCheck.swift`: the
   `--demo-filter-paste` aid; `PointerCheck.swift`: the `--demo-pointer`
   aid; `RdpKeysCheck.swift`: the `--demo-rdp-keys` aid;
+  `ReconnectCheck.swift`: the `--demo-reconnect` aid;
   `ShortcutPress.swift`: a ⌘ shortcut sent the way the keyboard sends
   it). `Sources/Generated/` and
   `Vendor/` are produced by `make core` and gitignored.
@@ -102,7 +103,7 @@ The full dependency table is in README.md ("Dependencies"). In short:
    xcodegen` (`make xcode`, needs `sudo xcodebuild -license accept`),
    `cargo install cargo-audit`, `brew install gh`.
 4. `make core` then `make app` → `build/Toolbox.app`. `make test` → Rust
-   tests (94 as of 2026-12-03). `make run` launches the bundle.
+   tests (102 as of 2026-12-04). `make run` launches the bundle.
 5. `make signing` once (asks for the login password): creates and trusts a
    self-signed "Toolbox Local Signing" certificate so the app's signature
    stays stable across builds and the Keychain's "Always Allow" for the
@@ -159,6 +160,14 @@ that changes as a desktop's does: two arrows when a session starts and
 while the mouse is in the left third of the desktop, the standard arrow
 in the middle, no pointer on the right. With it, `--demo-pointer` (below)
 shows whether the shape makes it to the screen.
+`RDP_SERVER_ARGS="--graphics-pipeline --paste --end-after 8"` gives a host
+that ends every session eight seconds after it started, as a host does
+over its idle limit (the pane stays, to be reconnected);
+`--sign-out-after 8` does it as a sign-out (the pane closes). The server
+logs `session: ended by the host (idle time limit)` or `session: signed
+out on the remote side`. For an SSH connection that is lost, stop the echo
+server (`pkill -f examples/echo_server`) and start it again with the
+command line `servers.sh` uses; `servers.sh start` restarts all of them.
 
 `launch.sh` quits any running Toolbox first. If the owner has the app open
 with real sessions, do not use it: start a second instance with `open -n`
@@ -213,7 +222,15 @@ after 6 s), `--demo-key <letter>` (repeatable: presses ⌘ and that letter
 with the keyboard wherever it is, the first after 3 s, each further one
 2 s later; a capital adds ⇧, so `T` is New Local Terminal and `f` Find),
 `--demo-filter-paste <id>` (see below), `--demo-pointer` (see below),
-`--demo-rdp-keys` (see below), `--expand-all`,
+`--demo-rdp-keys` (see below), `--demo-reconnect <secs>` (see below),
+`--demo-files-open <name>` (after 3 s, opens that entry in the first file
+browser as a double-click does),
+`--demo-detach-tab <n>`, `--demo-terminal-from <n>`,
+`--demo-toggle-sidebar <n>`, `--demo-rejoin-tabs <n>`,
+`--demo-merge-windows` (see below), `--demo-menus` (after 3 s, one
+`menus:` line per menu of the menu bar, items and shortcuts; "(off)" on
+nearly everything is a run in the background, where no window has the
+keyboard), `--expand-all`,
 `--demo-move` (focused pane → new workspace), `--demo-close` (close the
 focused pane after 3 s), `--demo-split` (split it after 3 s, which resizes
 an RDP desktop), `--edit-connection <id|new>`,
@@ -247,6 +264,44 @@ log `active=` and `key=`); the clipboard is saved and put back inside the
 same call. For `rdp-local` the server's `keys=` count in
 `build/e2e/rdp_server.log` goes up by exactly one per run, in the step
 where the pane has the keyboard.
+
+`--demo-reconnect <secs>` is the check for reconnecting. That long after
+launch it goes through every pane and logs one `reconnect:` line each:
+whether the session is running, over, or not to be reconnected now; what
+a right-click in the middle of the pane comes to (`the pane's menu [...]`
+with its items, or `left to the session`); and the items of the menu
+behind the strip above the session, with "(off)" on one that is greyed
+out. Then it reconnects every session that can be, as the menu's item
+does, without the question a running shell gets. The right-click is made
+up and handed to the code that decides about it
+(`PaneContainerViewController.clicked`); no menu is put on screen, so
+that a menu does come up is not what this shows. With a host that ends
+sessions (`--end-after`, above) and an SSH server that was stopped and
+started, the lines read "over" with the pane's menu, and the snapshot
+afterwards shows the sessions live again, the SSH pane with its old text,
+"[Disconnected. Right-click to reconnect.]", "[Reconnecting]" and a new
+prompt (`snapshot.txt` has the last lines of every SSH pane too), a file
+browser with `folder=` where it was (`--demo-files-open docs` on
+`ftp-local` gives it a folder to be in).
+
+The window checks. `--demo-detach-tab <n>` takes the nth workspace (from
+1, in the order opened) out of the tab bar after 3 s with AppKit's own
+Move Tab to New Window, which leaves the windows as dragging the tab out
+does; `--demo-terminal-from <n>` opens a local terminal after 5 s as
+File ▸ New Local Terminal does with that workspace in front;
+`--demo-toggle-sidebar <n>` sends View ▸ Toggle Sidebar up the responder
+chain of that workspace's window after 5 s; `--demo-rejoin-tabs <n>` does
+Move Window Back to Tabs after 6 s and `--demo-merge-windows` AppKit's
+Merge All Windows. Each workspace's line in `snapshot.txt` says what its
+window shows: `window=sessions only toolbar=false sidebar=false
+tabBar=false` for one taken out, `window=whole toolbar=true sidebar=true
+tabBar=true` for every other. The aids call `NSApp.updateWindows()`
+after their step: a workspace looks at its tab group when its window is
+updated, which the event loop does after every event and a run in the
+background has none of. A real drag of a tab cannot be made from a
+script (no Accessibility permission, and a drag session goes by the real
+mouse), so that the drag leaves the same state as the menu command is
+taken from AppKit, not seen.
 
 `--demo-pointer` is the check for the remote pointer on screen. After 4 s
 it moves the window of the first remote desktop (not the mouse) so that
@@ -297,9 +352,10 @@ over". Do not empty a server's log file while the server runs (`: >`): it
 goes on writing at its old place and the file fills with zero bytes.
 
 The `snapshot.txt` report starts with one line per workspace tab (title,
-panes, sessions, whether it is the selected tab and on screen, its
-sidebar's filter) and, for a local terminal, what it says about itself and
-the last lines of its screen. Terminal panes draw with Metal, so they are
+panes, sessions with "(not live)" and "(to reconnect)" where that holds,
+whether it is the selected tab and on screen, what its window shows, its
+sidebar's filter) and, for a terminal, the last lines of its screen (a
+local one also says what it knows about itself). Terminal panes draw with Metal, so they are
 black in `--snapshot` pictures; they are also black in a real screenshot
 of a window that is not on screen, because nothing is drawn then. To see a
 terminal, the instance has to be in front (`open` without `-g`) and the
@@ -321,8 +377,11 @@ first. A made-up key event has to report ⇧ the way the keyboard does:
 from ⌘T by it (`ShortcutPress`).
 
 Two `--connect rdp-local` in one run: the test server serves one session
-at a time, the earlier one ends cleanly when the next connects, and its
-tab closes. That is the server, not the app. The SSH server takes any
+at a time and ends the earlier one when the next connects, saying that
+another connection took it. Since 2026-12-04 that pane stays, with the
+reason in it (up to 0.6.0 its tab closed). Reconnecting it takes the
+session back from the other, and so on: that is the server, and what a
+Windows host does with one account. The SSH server takes any
 number at once (since 2026-11-24, see the invariants), and the
 `snapshot.txt` line of a file pane says whether it connected and what its
 status line reads.
@@ -532,7 +591,84 @@ as `Toolbox-*.ips` (JSON: header line, then body with `threads[].frames`).
   opened together take each other's channel.
 - Session end: `SshListener.on_closed(clean)` /
   `RdpListener.on_closed(reason, clean)`; a pane auto-closes 0.7 s after a
-  clean end only. Failures keep the pane with the message.
+  clean end only. Clean means the end was meant: closed here, a shell
+  that ended (the host closed the channel, or reported the shell's exit
+  status or the end of its output before hanging up, as some network gear
+  does), a remote desktop whose user signed out (`ended_by_host` in
+  `rdp.rs`: the code for it, or an older host's "the user asked").
+  Everything else keeps the pane with the reason: a failure (`on_error`
+  came first), an SSH connection that went away under a running shell
+  ("The connection to the host was lost."), and a remote desktop its host
+  ended for a reason of its own (no `on_error`; `reason` is the sentence
+  to show, "The host ended the session." plus IronRDP's words for the
+  host's code). Up to 0.6.0 the last two counted as clean and the tab
+  closed without a trace: the owner's "reconnect to a session that is
+  disconnected" (2026-12-04) had nothing to click on. IronRDP hands a
+  host's code on only as its description, so the sign-out is recognised
+  by comparing descriptions; a wording change there cannot break it
+  unnoticed (`a_sign_out_is_the_one_end_by_the_host_that_was_meant`).
+- Reconnecting (`WorkspaceWindowController.reconnect`) keeps the pane and
+  its view and starts the session again in it: `prepareToReconnect(as:)`
+  on the view drops the old session (its bridge detached first, so
+  nothing of it arrives late), then the same `connect(_:)` that opened
+  it finds the credentials again and calls `start`. `open` and
+  `reconnect` share those `connect` functions; do not give reconnect a
+  credential path of its own, and do not keep credentials in a view for
+  it (a view lets go of them when its session ends). The connection is
+  the saved one of that moment (`saved(_:)`), so an edit applies.
+  `PaneContent.canReconnect` is false while a session is on its way up:
+  that is what keeps two credential lookups for one pane from running at
+  once. It is true for a running session too (a locked host, a file
+  session that died without a word: the file browser has no "closed"
+  callback and learns of it at the next folder).
+  The right-click: `PaneContainerViewController`'s event monitor shows
+  the pane's menu for a right-click anywhere in a pane whose session is
+  over (`awaitsReconnect`), before the view under the mouse sees it. It
+  has to be there and not in the views: SwiftTerm sends a right-click to
+  the program when one asked for mouse reports, and a session cut off in
+  such a program left that on. For the same reason the terminal is sent
+  `TerminalSessionView.tidy` before a reconnect (leaves the other screen
+  with `?1047l`, not `?1049l`, which would also put the cursor back where
+  some program saved it; resets a scroll region between a saved and a
+  restored cursor, because that reset moves the cursor home; no soft
+  reset, which in SwiftTerm resets the colours to its own and not the
+  theme's). The menu is popped up on the next turn of the run loop, not
+  inside the monitor. A remote desktop that is over keeps its last
+  picture at a quarter strength (`surfaceLayer.opacity`), and the status
+  text of RDP and VNC panes has a fixed light colour: the pane is black
+  whatever the Mac's appearance, and the label colour was dark grey on it
+  in light mode.
+- A window of its own (`standsAlone`). A tab dragged out of the bar is
+  the same `NSWindow` in a new tab group of its own, and the group it
+  was in lives on with the tabs left behind; AppKit tells nobody. So a
+  workspace looks at its group in `windowDidUpdate` (`noteTabGroup`):
+  alone now, in a different group object than before, and the old group
+  still holds other windows, means it was taken out. Alone for any other
+  reason (the first window, the tab left when its neighbours closed) does
+  not: the main window keeps its sidebar. More than one tab in the group
+  ends it. Three things that cost time. `toolbar.isVisible = false` is
+  shared by every toolbar with the same identifier: hiding one hid the
+  toolbar of every workspace opened afterwards, so the toolbar is taken
+  off the window (`window.toolbar = nil`) and put back. `toggleTabBar`
+  sets one answer for all windows of the tabbing identifier, the last one
+  given, and AppKit goes by it when a group changes (three tabs, one
+  taken out, one closed: the last had no bar), so every workspace puts
+  its own bar right each time it looks (`showOrHideTabBar`), and the
+  tabs left behind are told to look when a window closes, since a session
+  that ends by itself is no event. And a tab that is not showing gets no
+  `windowDidUpdate`: the workspace that notices a change tells the
+  others. Such a window takes no new tabs by the app's doing
+  (`AppDelegate.tabHost`, `placeForNewSession`): a session opened from it
+  goes to the whole workspace window in front, or a new one. The ways
+  back are Move Window Back to Tabs (`rejoinTabs`: Window menu and the
+  strip's menu) and View ▸ Toggle Sidebar, which
+  `WorkspaceSplitViewController` hands to the workspace. AppKit's Merge
+  All Windows works too when it is called, but do not count on the user
+  finding it: a `--demo-menus` run (in the background, the only kind
+  there was) lists AppKit's additions to the Edit menu and none of its
+  tab items (Merge All Windows, Show Tab Bar) in Window or View. The
+  strip above the session stays in such a window: it is where the
+  right-click is.
 - Releases (`make release`) need a "Developer ID Application" identity and
   a notarytool keychain profile `toolbox-notary`; README "Sharing builds
   with the team" has the setup. The Team ID is the code in parentheses in
@@ -790,7 +926,12 @@ black-and-white pattern IronRDP makes of inverted pixels. And for
 everything of 2026-12-03: whether a Windows host ever refuses an
 announcement and takes the repeat, what its log looks like for a paste,
 and the ⌘ shortcuts on a real keyboard (the Start menu staying shut after
-⌘W, ⌘V pasting). Also a
+⌘W, ⌘V pasting). And for 2026-12-04: which reason a Windows host
+gives for which end of a session (a lock, where the host disconnects on
+lock; its idle limit; another logon taking the session; Disconnect from
+the Start menu; a sign-out), and so which ends leave the pane to be
+reconnected and which close it; that a reconnect to a locked host lands
+on the desktop; what network gear sends on `exit`. Also a
 real VNC server and Touch ID on a certificate-signed build (which now
 includes the question before a password is shown).
 
@@ -806,7 +947,11 @@ certificate verification. Local terminals: entries in the tree with a name,
 a folder to start in and a command (needs a security review first, see the
 2026-11-24 addendum), entitlements so programs in a release build's
 terminal can script other apps. Tabs: dragging a pane onto a pane of
-another window, dragging a pane onto a tab. Elsewhere: session restore
+another window, dragging a pane onto a tab, Reconnect in the menu of a
+tab itself (the tab bar's menu is AppKit's and has no hook; the strip
+under it has the item), reconnecting by itself after a drop, a VNC
+session that ends without an error still closes its pane (not looked at:
+no VNC server to try it on). Elsewhere: session restore
 (workspaces + layouts), broadcast input, jump hosts, port forwards, a
 Tasks concept like Royal's, terminal theme picker. The sidebar keeps every
 folder open after a filter was used and loses which ones were open before
@@ -817,6 +962,100 @@ kept for the key badge and the spinner when neither shows (names are cut
 38 points early in a narrow sidebar).
 
 ## Current state (update in every commit)
+
+As of 2026-12-04, on `main`, from the desktop Mac. **Reconnecting a
+session and a window of its own for a tab dragged out are committed and
+pushed, and not released: `VERSION` is still 0.6.0**, so installed copies
+are offered nothing new. The owner read the report and asked for the
+commit ("commit and push the changes"); a version, release notes
+(`docs/release-notes/`) and a release wait on their word. They had not
+yet said how the build did in their hands. The owner asked for "2 quality of
+life improvements": "the windows need a way to right-click and reconnect
+to a session that is disconnected or if the remote computer locks", and
+"when dragging a tab out, they just need the regular title bar and
+controls, not the entire app window. if multiple tabs are combined, those
+should have the full app UI". Both are built, without a design round
+first: after 0.5.1 the owner had made plain that waiting for a yes while
+they are away is not what they want. The calls that were the session's
+to make are listed for them to overturn.
+
+- **Reconnect.** In the menu of the strip above every session opened
+  from a connection, in Pane ▸ Reconnect (⌃⌘R), and by a right-click
+  anywhere in a pane whose session is over, which the pane says
+  ("Right-click to reconnect."). How it works and what must stay true is
+  in the invariants (session end, reconnecting).
+- **What had to change for it: which ends keep the pane.** Up to 0.6.0 a
+  remote desktop that its host ended for any reason, and an SSH
+  connection that was lost, closed their tab like a sign-out or a logout:
+  nothing was left to reconnect. Now only an end that was meant closes
+  the pane. This is a change in what the owner sees every day and was
+  not asked for in so many words; they were told first thing.
+- **"If the remote computer locks"** was read as: the session is still
+  up and shows the host's lock screen, where nothing can be pasted, and a
+  new connection signs in past it. So Reconnect is there for a running
+  session too. If a lock on the owner's hosts ends the session instead
+  (newer Windows can be set to), that pane now stays and says why. Which
+  of the two happens there is not known.
+- **A window of its own** for a tab dragged out of the bar: title bar and
+  sessions, nothing else; whole again among tabs. See the invariants.
+  The session's calls: the window a tab is dragged out of keeps
+  everything, so does a tab left alone when the others close; the strip
+  above the session stays (the right-click lives there); new sessions
+  opened from such a window go to the workspace window; Move Window Back
+  to Tabs and Toggle Sidebar are the ways back.
+- On the way: the text in a remote desktop or VNC pane ("Connecting…", a
+  failure) was dark grey on black with the Mac in light mode, and is
+  light now; a remote desktop that is over shows its last picture
+  darkened under the text; a pane lets go of its password or key when
+  its session ends.
+
+`make test`: 102 (eight new: three unit and three end-to-end for how a
+remote desktop ended, two for SSH), clippy clean. The sign-out rule was
+broken on purpose once and two tests failed. In the app, as a second
+instance in the background against the fixture and the local servers,
+read from the log and `--snapshot`:
+
+- a remote desktop the host ended (`--end-after 8`): the pane stays, "not
+  live, to reconnect", with "The host ended the session. The idle session
+  limit timer on the server has elapsed. Right-click to reconnect." over
+  the darkened picture (seen in the window's picture); with
+  `--sign-out-after` the pane closes as before;
+- the SSH server stopped: the pane stays with "The connection to the host
+  was lost." and the hint (0.6.0's code closed it); a shell that logs out
+  (`--exit-after`) still closes its tab;
+- `--demo-reconnect` on sessions that are over (SSH and remote desktop,
+  in tabs and side by side in one workspace): a right-click in each gives
+  the pane's menu with Reconnect, and afterwards both are live, the
+  terminal with its old text above the new prompt; on running sessions
+  (remote desktop, SSH, an FTP browser inside `docs`, an SFTP browser
+  whose server had gone without its noticing): the right-click is left
+  to the session, the strip's menu has Reconnect, all come back, the
+  browser in `/docs`; one with a credential from the 1Password stand-in
+  among them;
+- `--demo-detach-tab`: the tab taken out is "sessions only" (picture: a
+  title bar, the strip, the desktop), the window it left is whole,
+  whichever of two or three tabs it was; Merge All Windows, Move Window
+  Back to Tabs and Toggle Sidebar each make it whole again; a terminal
+  opened from it becomes a tab of the workspace window, toolbar and all;
+  a tab left alone when its neighbour closes stays whole, tab bar
+  included; a window taken out closes when its shell logs out.
+
+**Not verified, and the owner was told:** a tab dragged with the mouse
+(the checks use AppKit's Move Tab to New Window; that a drag leaves the
+windows in the same state is taken from AppKit, not seen); a menu coming
+up on a real right-click (the decision behind it is what was run); ⌃⌘R as
+a key press; the question before a running shell is reconnected; anything
+against a real host, above all which ends a Windows host reports how
+(see Not verified against real infrastructure). The first thing to hear
+from the owner: after a lock, an idle timeout and a sign-out on a real
+host, does the tab stay or close, and does Reconnect land on the desktop.
+
+Left behind by the checks: nothing in front of the owner (every instance
+ran in the background and was stopped by its own PID; the owner's copy
+from `/Applications` ran throughout and was not touched), the test
+servers stopped, no Keychain item made (no run opened the fixture's
+vault), the clipboard not used. On the desktop Mac `build/Toolbox.app`
+is the build of this commit and the fixture is still in `build/e2e`.
 
 As of 2026-12-03, afternoon, on `main`. **Toolbox 0.6.0 (build 27) is
 published** as GitHub Release `v0.6.0` (from the laptop); the tag is on

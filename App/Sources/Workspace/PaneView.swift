@@ -23,6 +23,13 @@ protocol PaneContent: AnyObject {
     /// What closing the pane would interrupt, as a sentence for the
     /// question that is asked first; `nil` closes without asking.
     var closeWarning: String? { get }
+    /// Whether the session can be connected again where it is: it was
+    /// opened from a connection, and it is running or it is over. Not while
+    /// it is on its way up.
+    var canReconnect: Bool { get }
+    /// What connecting again would interrupt, as a sentence for the
+    /// question that is asked first; `nil` reconnects without asking.
+    var reconnectWarning: String? { get }
     func focus()
     func terminate()
 }
@@ -30,7 +37,16 @@ protocol PaneContent: AnyObject {
 extension PaneContent {
     var tabTitle: String { title }
     var closeWarning: String? { isLive ? "The session will be disconnected." : nil }
+    var canReconnect: Bool { false }
+    var reconnectWarning: String? { nil }
+
+    /// The session is over and can be connected again: what a right-click
+    /// anywhere in its pane is for.
+    var awaitsReconnect: Bool { canReconnect && !isLive }
 }
+
+/// What a pane says under the reason a session ended.
+let reconnectHint = "Right-click to reconnect."
 
 /// The strip above a session; dragging it moves the pane.
 final class PaneHeaderView: NSView {

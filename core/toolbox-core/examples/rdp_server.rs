@@ -2,6 +2,7 @@
 //!
 //!     cargo run --example rdp_server --features test-support -- [--port 3390]
 //!         [--graphics-pipeline] [--paste] [--copy-text <text>] [--pointers]
+//!         [--end-after <secs>] [--sign-out-after <secs>]
 //!
 //! Logs in with user "demo" / password "secret" over NLA, shows a green
 //! desktop with a wandering block, and honours resize requests.
@@ -16,12 +17,18 @@
 //! desktop (and whenever a session starts), the standard arrow in the
 //! middle, no pointer in the right third.
 //!
+//! `--end-after` ends every session that many seconds after it started,
+//! the way a host does over its idle time limit: it says why and closes
+//! the connection. `--sign-out-after` does the same as a user signing out.
+//! The app keeps the pane of the first to be connected again, and closes
+//! the pane of the second.
+//!
 //! Keys are logged as they arrive, as scancodes (`key: down 1d`, with `e0`
 //! before the code of an extended key): this is how to see what a shortcut
 //! pressed on the Mac came to. Do not type anything into this server that
 //! should not be in its log.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ironrdp::server::{KeyboardEvent, MouseEvent};
 
@@ -71,6 +78,9 @@ async fn main() {
     let paste = args.iter().any(|a| a == "--paste");
     let copy_text = value("--copy-text");
     let pointers = args.iter().any(|a| a == "--pointers");
+    let seconds = |flag: &str| value(flag).map(|s| Duration::from_secs(s.parse().expect("seconds")));
+    let end_after = seconds("--end-after");
+    let sign_out_after = seconds("--sign-out-after");
 
     // Bind the requested port by starting the server, then report it.
     let server = toolbox_core::rdp_test_server::start_on(
@@ -95,6 +105,8 @@ async fn main() {
     let mut keys = 0;
     let mut zone = None;
     let mut arrows_sent = false;
+    // When the session this server is to end by itself started.
+    let mut started: Option<Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
         let mut observed = server.observed.lock().unwrap();
@@ -162,6 +174,20 @@ async fn main() {
             }
             eprintln!("pointer: two arrows{}", if in_full { " (new shape)" } else { "" });
         };
+        if activated {
+            started = Some(Instant::now());
+        }
+        if let Some(running) = started.map(|at| at.elapsed()) {
+            if sign_out_after.is_some_and(|limit| running >= limit) {
+                started = None;
+                server.sign_out();
+                eprintln!("session: signed out on the remote side");
+            } else if end_after.is_some_and(|limit| running >= limit) {
+                started = None;
+                server.end_idle_session();
+                eprintln!("session: ended by the host (idle time limit)");
+            }
+        }
         if pointers && activated {
             send_arrows(true);
             arrows_sent = true;

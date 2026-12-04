@@ -7,7 +7,9 @@
 # each session in a tab of its own), --demo-type <text>
 # [--demo-type-after <secs>], --demo-merge, --demo-select-tab <n>,
 # --demo-key <letter>, --demo-filter-paste <id>, --demo-pointer,
-# --demo-rdp-keys, --expand-all,
+# --demo-rdp-keys, --demo-reconnect <secs>, --demo-files-open <name>,
+# --demo-detach-tab <n>, --demo-terminal-from <n>, --demo-toggle-sidebar <n>,
+# --demo-rejoin-tabs <n>, --demo-merge-windows, --demo-menus, --expand-all,
 # --demo-move, --demo-close, --demo-split, --edit-connection <id|new>,
 # --edit-provider <id|new>, --edit-credential <id|new>,
 # --demo-secrets <connection|credential|provider>,

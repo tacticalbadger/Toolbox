@@ -32,7 +32,7 @@ final class SftpModel: ObservableObject {
         var error: String?
     }
 
-    let connection: Connection
+    private(set) var connection: Connection
 
     @Published private(set) var path = "/"
     @Published private(set) var entries: [SftpEntry] = []
@@ -44,6 +44,8 @@ final class SftpModel: ObservableObject {
     private var session: (any FileTransferSession)?
     private var bridge: SftpBridge?
     private var closed = false
+    /// The folder to go back to once a reconnect is through.
+    private var returnTo: String?
 
     init(connection: Connection) {
         self.connection = connection
@@ -111,12 +113,34 @@ final class SftpModel: ObservableObject {
         self.session = session
         isConnected = true
         status = nil
+        if let folder = returnTo {
+            returnTo = nil
+            await load(folder)
+            // Still there: that is where the browser stays.
+            if status == nil { return }
+        }
         do {
             let home = try await session.home()
             await load(home)
         } catch {
             status = describe(error)
         }
+    }
+
+    /// Drops the session without closing the browser, so that `connect` or
+    /// `connectFtp` can be called again. `connection` is the connection as
+    /// it is saved now. The browser comes back in the folder it is showing.
+    func prepareToReconnect(as connection: Connection) {
+        guard !closed else { return }
+        self.connection = connection
+        if isConnected { returnTo = path }
+        bridge?.detach()
+        bridge = nil
+        isConnected = false
+        status = "Reconnecting…"
+        guard let session else { return }
+        self.session = nil
+        Task { await session.close() }
     }
 
     func disconnect() {

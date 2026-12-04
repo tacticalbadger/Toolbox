@@ -26,6 +26,7 @@ use ironrdp::connector::DesktopSize;
 use ironrdp::core::impl_as_any;
 use ironrdp::displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp::pdu::geometry::ExclusiveRectangle;
+use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp::server::{
     BitmapUpdate, CliprdrServerFactory, Credentials, DisplayContext, DisplayUpdate, EgfxServerMessage, GfxContext,
     GfxServerFactory, GfxServerHandle, KeyboardEvent, MouseEvent, PixelFormat, RdpServer, RdpServerDisplay,
@@ -226,6 +227,25 @@ impl TestServer {
     /// Goes back to the standard arrow.
     pub fn pointer_default(&self) {
         self.pointers.push(DisplayUpdate::DefaultPointer);
+    }
+
+    /// Ends the client's session the way a host does: it says why, then
+    /// closes the connection.
+    fn end_session(&self, why: ProtocolIndependentCode) {
+        if let Some(events) = self.events.lock().unwrap().as_ref() {
+            let _ = events.send(ServerEvent::Disconnect(ErrorInfo::ProtocolIndependentCode(why)));
+        }
+    }
+
+    /// The user signs out on the remote side.
+    pub fn sign_out(&self) {
+        self.end_session(ProtocolIndependentCode::LogoffByUser);
+    }
+
+    /// The host ends the session over its idle time limit, as it also does
+    /// for other reasons of its own. The user did not ask for it.
+    pub fn end_idle_session(&self) {
+        self.end_session(ProtocolIndependentCode::IdleTimeout);
     }
 }
 

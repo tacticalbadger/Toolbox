@@ -236,6 +236,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 controller.splitRight(nil)
             }
         }
+        // Testing aids: `--demo-detach-tab <n>` takes the nth workspace tab
+        // (from 1) out of the tab bar after 3 s, as Window ▸ Move Tab to New
+        // Window does and as dragging it out does; `--demo-merge-windows`
+        // puts every workspace back into one window after 6 s (Window ▸
+        // Merge All Windows). Each is followed by what the event loop does
+        // after an event, which is when a workspace looks at its tab group.
+        if let index = args.firstIndex(of: "--demo-detach-tab"), index + 1 < args.count, let number = Int(args[index + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                guard self.controllers.indices.contains(number - 1), let window = self.controllers[number - 1].window else {
+                    NSLog("--demo-detach-tab: there is no tab \(number)")
+                    return
+                }
+                window.moveTabToNewWindow(nil)
+                NSApp.updateWindows()
+                NSLog("%@", "detach-tab: tab \(number) (\(window.title)) is a window of its own")
+            }
+        }
+        // Testing aid: `--demo-terminal-from <n>` opens a local terminal
+        // after 5 s the way File ▸ New Local Terminal does with the nth
+        // workspace's window in front: to see where a session goes that is
+        // opened from a window of its sessions only.
+        if let index = args.firstIndex(of: "--demo-terminal-from"), index + 1 < args.count, let number = Int(args[index + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                guard self.controllers.indices.contains(number - 1) else {
+                    NSLog("--demo-terminal-from: there is no tab \(number)")
+                    return
+                }
+                self.controllers[number - 1].newLocalTerminal(nil)
+                NSApp.updateWindows()
+            }
+        }
+        // Testing aid: `--demo-toggle-sidebar <n>` asks for the sidebar of
+        // the nth workspace after 5 s, as View ▸ Toggle Sidebar does: from
+        // whatever has the keyboard in that window, up the responder chain.
+        if let index = args.firstIndex(of: "--demo-toggle-sidebar"), index + 1 < args.count, let number = Int(args[index + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                guard self.controllers.indices.contains(number - 1), let window = self.controllers[number - 1].window else {
+                    NSLog("--demo-toggle-sidebar: there is no tab \(number)")
+                    return
+                }
+                let taken = window.firstResponder?.tryToPerform(#selector(NSSplitViewController.toggleSidebar(_:)), with: nil)
+                NSLog("%@", "toggle-sidebar: tab \(number): \(taken == true ? "taken" : "nobody took it")")
+            }
+        }
+        if args.contains("--demo-merge-windows") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                self.controllers.first?.window?.mergeAllWindows(nil)
+                NSApp.updateWindows()
+                NSLog("merge-windows: every workspace is a tab of one window")
+            }
+        }
+        // Testing aid: `--demo-rejoin-tabs <n>` sends the nth workspace back
+        // to the tab bar after 6 s, as Move Window Back to Tabs does.
+        if let index = args.firstIndex(of: "--demo-rejoin-tabs"), index + 1 < args.count, let number = Int(args[index + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                guard self.controllers.indices.contains(number - 1) else {
+                    NSLog("--demo-rejoin-tabs: there is no tab \(number)")
+                    return
+                }
+                self.controllers[number - 1].rejoinTabs(nil)
+                NSApp.updateWindows()
+            }
+        }
+        // Testing aid: `--demo-menus` logs the menu bar after 3 s, one
+        // `menus:` line per menu with its items and their shortcuts: the
+        // app's own and the ones AppKit adds for tabs.
+        if args.contains("--demo-menus") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                for menu in NSApp.mainMenu?.items.compactMap(\.submenu) ?? [] {
+                    menu.update()
+                    let items = menu.items.map { item -> String in
+                        if item.isSeparatorItem { return "|" }
+                        var keys = ""
+                        if !item.keyEquivalent.isEmpty {
+                            let flags = item.keyEquivalentModifierMask
+                            keys = " (" + (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "")
+                                + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "")
+                                + item.keyEquivalent.uppercased() + ")"
+                        }
+                        return item.title + keys + (item.isEnabled ? "" : " (off)")
+                    }
+                    NSLog("%@", "menus: \(menu.title): \(items.joined(separator: ", "))")
+                }
+            }
+        }
+        // Testing aid: `--demo-files-open <name>` opens the entry of that
+        // name in the first file browser after 3 s, as a double-click does:
+        // a folder to be in when the browser is reconnected.
+        if let index = args.firstIndex(of: "--demo-files-open"), index + 1 < args.count {
+            let name = args[index + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                let browsers = self.controllers.flatMap { $0.paneVC.contents }.compactMap { $0 as? SftpPaneView }
+                guard let model = browsers.first?.model, let entry = model.entries.first(where: { $0.name == name }) else {
+                    NSLog("%@", "--demo-files-open: no file browser shows \(name)")
+                    return
+                }
+                model.open(entry)
+            }
+        }
+        // Testing aid: `--demo-reconnect <secs>` reconnects every session
+        // after that long and logs what a right-click in each pane comes to
+        // (see ReconnectCheck).
+        if let index = args.firstIndex(of: "--demo-reconnect"), index + 1 < args.count,
+           let after = Double(args[index + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) { ReconnectCheck.run() }
+        }
         // Testing aid: move the focused pane into a fresh workspace tab.
         if args.contains("--demo-move") {
             controller.movePaneToNewWorkspace(nil)
@@ -418,6 +524,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         newWorkspaceWindow(asTab: true)
     }
 
+    /// The workspace window in front that is a whole workspace, not one
+    /// that shows its sessions only.
+    var frontWholeWorkspace: WorkspaceWindowController? {
+        let inFront = NSApp.orderedWindows.lazy.compactMap { $0.windowController as? WorkspaceWindowController }
+            .first { !$0.standsAlone }
+        return inFront ?? controllers.first { !$0.standsAlone }
+    }
+
+    /// The window a new tab goes beside. A workspace that is a window of
+    /// its sessions only takes no tabs by the app's doing (the user can
+    /// still drop one on it): the workspace window in front does, and
+    /// without one the new workspace is a window of its own.
+    private func tabHost(_ window: NSWindow?) -> NSWindow? {
+        guard let workspace = window?.windowController as? WorkspaceWindowController, workspace.standsAlone else {
+            return window
+        }
+        return frontWholeWorkspace?.window
+    }
+
     /// A new workspace. As a tab it goes right after `sibling`'s tab, or
     /// after the key window's when no sibling is named.
     @discardableResult
@@ -426,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let controller = WorkspaceWindowController(name: "Workspace \(WorkspaceWindowController.counter)")
         controllers.append(controller)
         if asTab,
-           let key = sibling ?? NSApp.keyWindow ?? NSApp.mainWindow,
+           let key = tabHost(sibling ?? NSApp.keyWindow ?? NSApp.mainWindow),
            let window = controller.window,
            key.tabbingIdentifier == window.tabbingIdentifier {
             key.addTabbedWindow(window, ordered: .above)

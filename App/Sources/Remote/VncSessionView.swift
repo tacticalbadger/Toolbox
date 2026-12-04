@@ -4,13 +4,16 @@ import RoyalVNCKit
 /// A VNC pane on RoyalVNCKit. Its framebuffer view does the drawing and the
 /// input; this wrapper owns the connection, credentials and status.
 final class VncSessionView: NSView, PaneContent, VNCConnectionDelegate {
-    let connection: Connection
+    private(set) var connection: Connection
 
     private var vnc: VNCConnection?
     private var framebufferView: VNCCAFramebufferView?
     private var username = ""
     private var password = ""
     private var terminated = false
+    /// The session is over (it failed, was cut off, or never got its
+    /// credentials) and has not been started again.
+    private var ended = false
     private let status = NSTextField(wrappingLabelWithString: "")
 
     // MARK: PaneContent
@@ -26,6 +29,7 @@ final class VncSessionView: NSView, PaneContent, VNCConnectionDelegate {
     var onStateChange: (() -> Void)?
     var onFocus: (() -> Void)?
     var onSessionEnded: ((Bool) -> Void)?
+    var canReconnect: Bool { !terminated && (isLive || ended) }
     private var wasConnected = false
 
     init(connection: Connection) {
@@ -35,7 +39,8 @@ final class VncSessionView: NSView, PaneContent, VNCConnectionDelegate {
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
         status.alignment = .center
-        status.textColor = .secondaryLabelColor
+        // Read against black or a darkened desktop, whatever the Mac's appearance.
+        status.textColor = NSColor(white: 0.85, alpha: 1)
         status.translatesAutoresizingMaskIntoConstraints = false
         addSubview(status)
         NSLayoutConstraint.activate([
@@ -61,8 +66,10 @@ final class VncSessionView: NSView, PaneContent, VNCConnectionDelegate {
         super.mouseDown(with: event)
     }
 
+    /// Called again after `prepareToReconnect`.
     func start(username: String, password: String) {
         guard !terminated else { return }
+        ended = false
         self.username = username
         self.password = password
         let settings = VNCConnection.Settings(
@@ -85,11 +92,38 @@ final class VncSessionView: NSView, PaneContent, VNCConnectionDelegate {
     }
 
     func cancelled() {
-        setStatus("Cancelled")
+        setEnded("Cancelled")
     }
 
     func failed(_ message: String) {
-        setStatus(message)
+        setEnded(message)
+    }
+
+    /// The session is over, with what to say about it.
+    private func setEnded(_ text: String) {
+        ended = true
+        setStatus("\(text)\n\n\(reconnectHint)")
+    }
+
+    /// Ends the session as it is, without closing the pane, so that `start`
+    /// can be called again as when the pane was opened. `connection` is the
+    /// connection as it is saved now.
+    func prepareToReconnect(as connection: Connection) {
+        guard !terminated else { return }
+        self.connection = connection
+        title = connection.name
+        // The old connection has nothing more to tell this pane.
+        let old = vnc
+        vnc = nil
+        old?.delegate = nil
+        old?.disconnect()
+        framebufferView?.removeFromSuperview()
+        framebufferView = nil
+        isLive = false
+        ended = false
+        wasConnected = false
+        password = ""
+        setStatus("Resolving credentials for \(connection.name)…")
     }
 
     func focus() {
@@ -120,6 +154,8 @@ final class VncSessionView: NSView, PaneContent, VNCConnectionDelegate {
 
     func connection(_ connection: VNCConnection, stateDidChange connectionState: VNCConnection.ConnectionState) {
         onMain { [self] in
+            // News from a connection this pane has since replaced.
+            guard connection === vnc else { return }
             switch connectionState.status {
             case .connecting:
                 setStatus("Connecting to \(self.connection.host)…")
@@ -131,16 +167,23 @@ final class VncSessionView: NSView, PaneContent, VNCConnectionDelegate {
                 break
             case .disconnected:
                 isLive = false
+                // A reconnect finds the credentials again.
+                password = ""
                 framebufferView?.removeFromSuperview()
                 framebufferView = nil
                 if let error = connectionState.error {
-                    setStatus("Disconnected: \(error.localizedDescription)")
+                    setEnded("Disconnected: \(error.localizedDescription)")
                     if !terminated { onSessionEnded?(false) }
-                } else {
+                } else if wasConnected {
+                    // A clean end: the pane closes in a moment.
+                    ended = true
                     setStatus("Session ended")
-                    if !terminated { onSessionEnded?(wasConnected) }
+                    if !terminated { onSessionEnded?(true) }
+                } else {
+                    setEnded("Session ended")
+                    if !terminated { onSessionEnded?(false) }
                 }
-                if vnc === connection { vnc = nil }
+                vnc = nil
             @unknown default:
                 break
             }
@@ -178,6 +221,7 @@ final class VncSessionView: NSView, PaneContent, VNCConnectionDelegate {
     }
 
     private func installFramebufferView(_ framebuffer: VNCFramebuffer, connection: VNCConnection) {
+        guard connection === vnc else { return }
         framebufferView?.removeFromSuperview()
         let fbView = VNCCAFramebufferView(frame: bounds, framebuffer: framebuffer,
                                           connection: connection, connectionDelegate: self)

@@ -882,3 +882,51 @@ host) was not reproduced against the test server, and its cause on the
 host is not known. The changes above mend faults found while looking for
 it, each of which would produce it on a host that behaves a certain way,
 and the log is there to show which it is, or that it is none of them.
+
+## Addendum — 2026-12-04: reconnecting a session
+
+A session can be connected again in its pane (the menu of the strip above
+it, Pane ▸ Reconnect, and a right-click anywhere in a pane whose session
+is over). Three things about it concern this review.
+
+*Credentials are found again, not kept.* A reconnect goes through the
+resolver a first connect goes through, for the connection as it is saved
+at that moment: a vault credential is read from the vault (open for the
+launch, so nothing is asked), a 1Password item is fetched with `op`, and
+a connection that asks every time asks again. No pane holds a credential
+for the purpose. The change goes the other way: a pane whose session has
+ended used to keep the password or key it had connected with until it was
+closed, and now lets go of it when the session ends.
+
+*What Reconnect can reach.* On a host that has locked, a new connection
+signs in and lands on the desktop, where the lock screen would have asked
+for the password. That is the point of it, and it is what opening the
+connection from the sidebar already did: whoever is at the Mac with the
+vault open can do either. The host's lock guards the host's own console
+and connections that come without credentials; it never guarded against
+the holder of the stored ones.
+
+*What a host can say.* A remote desktop that its host ends now stays on
+screen with the host's reason, where its tab used to close. The reason is
+never the host's own text: the host sends a number, and what is shown is
+the protocol library's sentence for it; a number the library does not
+know is a failed session, with the library's error. The clipboard's log
+gets "session: ended by the host" with no reason at all. Whether a pane
+closes by itself is the host's to decide as it always was (it closes on
+the code for a sign-out, on an older host's "the user asked", and for an
+SSH shell that the host reports as ended); a host that keeps a pane open
+gains nothing by it.
+
+An SSH connection that goes away with the shell still running is now
+reported as lost and its pane kept, where it used to be taken for a
+logout. Before a reconnect the terminal is sent a fixed sequence that
+switches off what a program in the old session may have left on (the
+other screen, mouse reports, bracketed paste); nothing of the old session
+decides what is sent.
+
+A tab dragged out of the bar becomes a window of its sessions only. That
+changes what is drawn around a session and nothing about the session.
+
+Not verified: any of it against a real host. Which reason Windows gives
+for which end, and so which ends leave the pane and which close it, is
+tested against IronRDP's server only.

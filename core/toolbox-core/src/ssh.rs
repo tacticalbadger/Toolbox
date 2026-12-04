@@ -83,8 +83,9 @@ pub trait SshListener: Send + Sync {
     fn on_connected(&self);
     fn on_data(&self, data: Vec<u8>);
     fn on_error(&self, message: String);
-    /// `clean` is true when the shell ended on its own or was closed here,
-    /// false after a failure that `on_error` reported.
+    /// `clean` is true when the shell ended on its own (a logout) or was
+    /// closed here, false after a failure that `on_error` reported: a
+    /// connection that could not be made, and one that was lost.
     fn on_closed(&self, clean: bool);
     /// Called for a host whose key is not yet in known_hosts.
     /// Return `true` to trust it; it is then recorded for next time.
@@ -427,6 +428,9 @@ async fn pump(
         Client(Option<Cmd>),
     }
 
+    // The host said the shell is done (its exit status, or the end of its
+    // output), whether or not it then closes the channel as it should.
+    let mut shell_ended = false;
     let clean = loop {
         let event = tokio::select! {
             msg = channel.wait() => Event::Server(msg),
@@ -437,7 +441,17 @@ async fn pump(
             Event::Server(Some(ChannelMsg::ExtendedData { data, .. })) => {
                 listener.on_data(data.to_vec())
             }
-            Event::Server(Some(ChannelMsg::Close)) | Event::Server(None) => break true,
+            Event::Server(Some(ChannelMsg::ExitStatus { .. } | ChannelMsg::Eof)) => shell_ended = true,
+            // The shell ended and the host closed its channel: a logout.
+            Event::Server(Some(ChannelMsg::Close)) => break true,
+            Event::Server(None) if shell_ended => break true,
+            // The channel is gone with the shell still running: the
+            // connection went away under it (the host went down, the
+            // network did, the Mac slept). Nobody logged out.
+            Event::Server(None) => {
+                listener.on_error("The connection to the host was lost.".into());
+                break false;
+            }
             Event::Server(Some(_)) => {}
             Event::Client(Some(Cmd::Write(bytes))) => {
                 if let Err(e) = channel.data_bytes(bytes).await {

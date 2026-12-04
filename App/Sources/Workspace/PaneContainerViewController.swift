@@ -103,8 +103,16 @@ final class PaneContainerViewController: NSViewController {
         // view takes first responder itself; this just keeps our bookkeeping
         // in step without subclassing it.
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            self?.noteClick(event)
-            return event
+            guard let self else { return event }
+            // A right-click in a pane whose session is over is for the
+            // pane's menu, wherever in the pane it lands: nothing is left
+            // in there for it to mean.
+            guard let (pane, menu) = self.clicked(event) else { return event }
+            // Once this click is done with: the menu runs a loop of its own.
+            DispatchQueue.main.async {
+                NSMenu.popUpContextMenu(menu, with: event, for: pane)
+            }
+            return nil
         }
     }
 
@@ -123,6 +131,21 @@ final class PaneContainerViewController: NSViewController {
                 return
             }
         }
+    }
+
+    /// Takes note of a click, and for a right-click in a pane whose session
+    /// is over and can be connected again returns that pane and the menu to
+    /// show for it in place of passing the click on. The pane is the
+    /// focused one by then, which is the one the menu's items act on.
+    func clicked(_ event: NSEvent) -> (PaneView, NSMenu)? {
+        noteClick(event)
+        guard event.type == .rightMouseDown, let window = view.window, event.window === window,
+              window.attachedSheet == nil else { return nil }
+        let pane = focusedPane
+        guard pane.content?.awaitsReconnect == true,
+              pane.bounds.contains(pane.convert(event.locationInWindow, from: nil)),
+              let menu = contextMenuProvider?(pane) else { return nil }
+        return (pane, menu)
     }
 
     var paneCount: Int { tree.leaves.count }
@@ -149,6 +172,11 @@ final class PaneContainerViewController: NSViewController {
     /// The sessions, in the order of the layout.
     var contents: [PaneContent] {
         tree.leaves.compactMap { panes[$0]?.content }
+    }
+
+    /// The panes, in the order of the layout.
+    var panesInOrder: [PaneView] {
+        tree.leaves.compactMap { panes[$0] }
     }
 
     /// A pane with nothing in it, the focused one first.

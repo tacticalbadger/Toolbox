@@ -3,7 +3,7 @@ import SwiftTerm
 
 /// A terminal pane bound to one SSH session from the Rust core.
 final class TerminalSessionView: NSView, PaneContent {
-    let connection: Connection
+    private(set) var connection: Connection
 
     private var auth: SshAuth?
     private var username: String
@@ -17,6 +17,9 @@ final class TerminalSessionView: NSView, PaneContent {
     private var metalEnabled = false
     private var pendingResize: DispatchWorkItem?
     private var terminated = false
+    /// The session is over (it failed, was cut off, or never got its
+    /// credentials) and has not been started again.
+    private var ended = false
 
     // MARK: PaneContent
 
@@ -35,6 +38,11 @@ final class TerminalSessionView: NSView, PaneContent {
     /// whatever title the remote shell sets, which changes with every
     /// prompt on many hosts.
     var tabTitle: String { connection.name }
+    var canReconnect: Bool { !terminated && (isLive || ended) }
+    /// A remote desktop is still there after a reconnect; a shell is not.
+    var reconnectWarning: String? {
+        isLive ? "The shell on \(connection.host) is ended, with whatever is running in it, and a new one is started." : nil
+    }
 
     /// Creates the pane in a "resolving" state; call `start` once the
     /// credentials are known.
@@ -63,6 +71,7 @@ final class TerminalSessionView: NSView, PaneContent {
 
     /// Begins the SSH session with resolved credentials. Ignored once the
     /// pane has been closed, so a slow prompt can't leave a zombie session.
+    /// Called again after `prepareToReconnect`.
     func start(username: String, auth: SshAuth) {
         guard !terminated else { return }
         self.username = username
@@ -72,14 +81,46 @@ final class TerminalSessionView: NSView, PaneContent {
 
     /// The user declined a prompt while resolving credentials.
     func cancelled() {
-        feed("\u{1b}[2m[Cancelled]\u{1b}[0m\r\n")
+        feed("\u{1b}[2m[Cancelled. \(reconnectHint)]\u{1b}[0m\r\n")
+        ended = true
         isLive = false
     }
 
     /// Credentials could not be resolved.
     func failed(_ message: String) {
-        feed("\u{1b}[31m\(message)\u{1b}[0m\r\n")
+        feed("\u{1b}[31m\(message)\u{1b}[0m\r\n\u{1b}[2m[\(reconnectHint)]\u{1b}[0m\r\n")
+        ended = true
         isLive = false
+    }
+
+    /// What a program in the session that is gone may have left switched
+    /// on in the terminal, switched off again: the other screen, mouse
+    /// reports, bracketed paste, cursor and keypad modes, a scroll region
+    /// (the cursor stays where it is), a hidden cursor, a line-drawing
+    /// character set, colours. The next shell starts from a plain terminal.
+    private static let tidy = "\u{1b}[?1047l\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?2004l"
+        + "\u{1b}[?1l\u{1b}>\u{1b}[?6l\u{1b}7\u{1b}[r\u{1b}8\u{1b}[?7h\u{1b}[?25h\u{1b}(B\u{0f}\u{1b}[0m"
+
+    /// Ends the session as it is, without closing the pane, so that `start`
+    /// can be called again as when the pane was opened. `connection` is the
+    /// connection as it is saved now. What is on screen stays, scrollback
+    /// included.
+    func prepareToReconnect(as connection: Connection) {
+        guard !terminated else { return }
+        self.connection = connection
+        pendingResize?.cancel()
+        bridge?.detach()
+        bridge = nil
+        session?.close()
+        session = nil
+        isLive = false
+        ended = false
+        reconnectPending = false
+        askedForPassphrase = false
+        auth = nil
+        username = connection.username
+        title = connection.name
+        feed(Self.tidy + "\r\n\u{1b}[2m[Reconnecting]\u{1b}[0m\r\n")
     }
 
     @available(*, unavailable)
@@ -123,6 +164,7 @@ final class TerminalSessionView: NSView, PaneContent {
     private func connect() {
         guard let auth else { return }
         isLive = false
+        ended = false
         feed("\u{1b}[2mConnecting to \(username)@\(connection.host):\(connection.port)…\u{1b}[0m\r\n")
         let bridge = SessionBridge(owner: self)
         self.bridge = bridge
@@ -143,6 +185,11 @@ final class TerminalSessionView: NSView, PaneContent {
 
     private func feed(_ text: String) {
         terminal.feed(text: text)
+    }
+
+    /// What the terminal holds, scrollback included, for `--snapshot`.
+    var screenText: String {
+        String(decoding: terminal.getBufferAsData(), as: UTF8.self)
     }
 
     // Called by SessionBridge, always on the main thread.
@@ -178,12 +225,14 @@ final class TerminalSessionView: NSView, PaneContent {
         if reconnectPending {
             reconnectPending = false
             connect()
-        } else if clean {
-            feed("\r\n\u{1b}[2m[Session ended]\u{1b}[0m\r\n")
-            onSessionEnded?(true)
         } else {
-            feed("\r\n\u{1b}[2m[Disconnected]\u{1b}[0m\r\n")
-            onSessionEnded?(false)
+            ended = true
+            // A reconnect finds the credentials again; a pane whose session
+            // is over holds none.
+            auth = nil
+            let note = clean ? "Session ended" : "Disconnected. \(reconnectHint)"
+            feed("\r\n\u{1b}[2m[\(note)]\u{1b}[0m\r\n")
+            onSessionEnded?(clean)
         }
     }
 

@@ -756,6 +756,70 @@ fn unshareable_clipboard_files_are_reported() {
     close(&session, &seen);
 }
 
+/// A session up and showing its desktop.
+fn live_session(server: &TestServer) -> (Arc<Seen>, Arc<RdpSession>) {
+    let (seen, session) = connect(config(server.addr, "secret"));
+    wait_until("connected", 20, || seen.size().is_some());
+    (seen, session)
+}
+
+fn close_reason(seen: &Seen) -> String {
+    seen.close_reason.lock().unwrap().clone().unwrap_or_default()
+}
+
+#[test]
+fn a_session_the_host_ends_is_left_to_be_reconnected() {
+    let (_rt, server) = start_server(TestServerConfig::default());
+    let (seen, session) = live_session(&server);
+
+    server.end_idle_session();
+    wait_until("closed", 10, || seen.closed.load(SeqCst));
+
+    // Not a clean end: the app keeps the pane, and with it the way back.
+    assert!(!seen.clean.load(SeqCst));
+    assert!(session.is_closed());
+    // Nor a failure: the reason is the host's, and there is no error.
+    assert_eq!(
+        close_reason(&seen),
+        "The host ended the session. The idle session limit timer on the server has elapsed."
+    );
+    assert!(seen.errors.lock().unwrap().is_empty(), "{:?}", seen.errors.lock().unwrap());
+
+    // The way back: the same host takes a new session.
+    let (again, session) = live_session(&server);
+    close(&session, &again);
+}
+
+#[test]
+fn signing_out_is_a_clean_end() {
+    let (_rt, server) = start_server(TestServerConfig::default());
+    let (seen, _session) = live_session(&server);
+
+    server.sign_out();
+    wait_until("closed", 10, || seen.closed.load(SeqCst));
+
+    // Nothing is left to come back to: the app closes the pane.
+    assert!(seen.clean.load(SeqCst));
+    assert_eq!(close_reason(&seen), "signed out");
+    assert!(seen.errors.lock().unwrap().is_empty(), "{:?}", seen.errors.lock().unwrap());
+}
+
+#[test]
+fn a_session_taken_over_by_another_connection_says_so() {
+    let (_rt, server) = start_server(TestServerConfig::default());
+    let (first, _session) = live_session(&server);
+
+    let (second, session) = live_session(&server);
+    wait_until("the first to close", 20, || first.closed.load(SeqCst));
+
+    assert!(!first.clean.load(SeqCst));
+    assert_eq!(
+        close_reason(&first),
+        "The host ended the session. Another user connected to the server, forcing the disconnection of the current connection."
+    );
+    close(&session, &second);
+}
+
 #[test]
 fn wrong_password_is_reported() {
     let (_rt, server) = start_server(TestServerConfig::default());

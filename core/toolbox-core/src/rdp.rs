@@ -41,7 +41,8 @@ use ironrdp::pdu::rdp::capability_sets::{
 use ironrdp::pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
 use ironrdp::pdu::PduResult;
 use ironrdp::session::image::DecodedImage;
-use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+use ironrdp::pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
+use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason};
 use ironrdp::svc::{SvcMessage, SvcProcessorMessages};
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_egfx::decode::H264Decoder;
@@ -187,8 +188,11 @@ pub trait RdpListener: Send + Sync {
     /// when the pointer reaches the edge of a window or a text field.
     fn on_pointer_changed(&self, pointer: RdpPointer);
     fn on_error(&self, message: String);
-    /// `clean` is true when the server ended the session (sign-out,
-    /// disconnect) or it was closed here; false after a failure.
+    /// The session is over. `clean` is true when that was meant: its user
+    /// signed out on the host, or it was closed here. It is false when the
+    /// host ended the session for a reason of its own (`reason` is then a
+    /// sentence saying so, and no `on_error` came before) and after a
+    /// failure (`on_error` came before, with what went wrong).
     fn on_closed(&self, reason: String, clean: bool);
     /// The clipboard channel is open: `clipboard_offer` now reaches the
     /// remote desktop.
@@ -455,8 +459,43 @@ impl RdpSession {
 }
 
 enum Flow {
-    Closed(String),
+    /// The session is over. `clean` as in [`RdpListener::on_closed`].
+    Closed { reason: String, clean: bool },
     Reconnect { width: u16, height: u16, scale_factor: u32 },
+}
+
+/// What the app is told about a session the host ended in good order.
+///
+/// Only the user signing out is an end that was meant: nothing is left to
+/// come back to. Everything else a host ends a session for (a time limit,
+/// another connection taking the session, an administrator, a restart) is
+/// its own doing, and the app keeps the pane with the reason in it so the
+/// session can be connected again.
+fn ended_by_host(reason: &GracefulDisconnectReason) -> Flow {
+    // The host names its reason with a code, which IronRDP hands on as
+    // that code's description only.
+    let description = |code| ErrorInfo::ProtocolIndependentCode(code).description();
+    let why = match reason {
+        // All an older host says about a sign-out.
+        GracefulDisconnectReason::UserInitiated => None,
+        GracefulDisconnectReason::Other(why) if *why == description(ProtocolIndependentCode::LogoffByUser) => None,
+        GracefulDisconnectReason::ServerInitiated => Some(String::new()),
+        GracefulDisconnectReason::Other(why) => {
+            // Without the kind of code IronRDP puts in front, in brackets.
+            let why = why.strip_prefix('[').and_then(|rest| rest.split_once("] ")).map_or(why.as_str(), |(_, why)| why);
+            Some(format!(" {why}."))
+        }
+    };
+    match why {
+        None => Flow::Closed {
+            reason: "signed out".into(),
+            clean: true,
+        },
+        Some(why) => Flow::Closed {
+            reason: format!("The host ended the session.{why}"),
+            clean: false,
+        },
+    }
 }
 
 /// The surface the app displays, kept the size of the decoded image.
@@ -548,8 +587,8 @@ async fn run_session(
                     Err(e) => Err(e),
                 };
                 match outcome {
-                    Ok(Flow::Closed(reason)) => {
-                        listener.on_closed(reason, true);
+                    Ok(Flow::Closed { reason, clean }) => {
+                        listener.on_closed(reason, clean);
                         break;
                     }
                     Ok(Flow::Reconnect { width, height, scale_factor }) => {
@@ -1374,7 +1413,10 @@ async fn active_session(
                         }
                     }
                 }
-                return Ok(Flow::Closed("closed".into()));
+                return Ok(Flow::Closed {
+                    reason: "closed".into(),
+                    clean: true,
+                });
             }
             Event::Cmd(Some(input_cmd @ (Cmd::Operations(_) | Cmd::ReleaseKeys))) => {
                 let events: Vec<FastPathInputEvent> = match input_cmd {
@@ -1446,7 +1488,7 @@ async fn active_session(
         for output in outputs {
             match output {
                 ActiveStageOutput::ResponseFrame(frame) => writer.write_all(&frame).await.map_err(write_failed)?,
-                ActiveStageOutput::Terminate(reason) => return Ok(Flow::Closed(reason.to_string())),
+                ActiveStageOutput::Terminate(reason) => return Ok(ended_by_host(&reason)),
                 ActiveStageOutput::DeactivateAll => {
                     let mut activation = activation_factory.create();
                     let mut buf = WriteBuf::new();
@@ -1533,6 +1575,62 @@ mod tests {
     use ironrdp::svc::SvcProcessor as _;
 
     use super::*;
+
+    /// What the app is told when the host ends a session with `reason`.
+    fn told(reason: GracefulDisconnectReason) -> (String, bool) {
+        match ended_by_host(&reason) {
+            Flow::Closed { reason, clean } => (reason, clean),
+            Flow::Reconnect { .. } => panic!("a session that ended does not start over"),
+        }
+    }
+
+    /// The reason as it reaches the session when the host names `code`.
+    fn named(code: ProtocolIndependentCode) -> GracefulDisconnectReason {
+        GracefulDisconnectReason::Other(ErrorInfo::ProtocolIndependentCode(code).description())
+    }
+
+    #[test]
+    fn a_sign_out_is_the_one_end_by_the_host_that_was_meant() {
+        // With the code a host sends for it, and without (an older host
+        // only says the user asked).
+        assert_eq!(told(named(ProtocolIndependentCode::LogoffByUser)), ("signed out".to_owned(), true));
+        assert_eq!(told(GracefulDisconnectReason::UserInitiated), ("signed out".to_owned(), true));
+    }
+
+    #[test]
+    fn a_host_that_ends_a_session_for_its_own_reasons_gives_them() {
+        for (code, why) in [
+            (ProtocolIndependentCode::IdleTimeout, "The idle session limit timer on the server has elapsed"),
+            (
+                ProtocolIndependentCode::DisconnectedByOtherconnection,
+                "Another user connected to the server, forcing the disconnection of the current connection",
+            ),
+            (
+                ProtocolIndependentCode::RpcInitiatedDisconnectByuser,
+                "The disconnection was initiated by an administrative tool on the server running in the user's session",
+            ),
+            // Signed out by somebody else: not what this user meant.
+            (
+                ProtocolIndependentCode::RpcInitiatedLogoff,
+                "The disconnection was due to a forced logoff initiated by an administrative tool on the server in another session",
+            ),
+        ] {
+            assert_eq!(told(named(code)), (format!("The host ended the session. {why}."), false));
+        }
+    }
+
+    #[test]
+    fn a_host_that_gives_no_reason_is_still_said_to_have_ended_it() {
+        assert_eq!(
+            told(GracefulDisconnectReason::ServerInitiated),
+            ("The host ended the session.".to_owned(), false)
+        );
+        // A reason IronRDP did not put a kind in front of is passed on as it is.
+        assert_eq!(
+            told(GracefulDisconnectReason::Other("domain disconnected".to_owned())),
+            ("The host ended the session. domain disconnected.".to_owned(), false)
+        );
+    }
 
     /// What the session told the app about the clipboard.
     #[derive(Default)]

@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+/// The workspace's split into sidebar and panes.
+private final class WorkspaceSplitViewController: NSSplitViewController {
+    /// Asked first when the sidebar is to be shown or hidden; `true` means
+    /// the workspace has dealt with it.
+    var sidebarToggled: (() -> Bool)?
+
+    override func toggleSidebar(_ sender: Any?) {
+        if sidebarToggled?() == true { return }
+        super.toggleSidebar(sender)
+    }
+}
+
 /// One workspace: a window (shown as a native tab) holding the connection
 /// sidebar and a pane layout.
 final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
@@ -9,7 +21,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     static let tabbingIdentifier = NSWindow.TabbingIdentifier("com.dobbs.Toolbox.workspace")
 
     let paneVC = PaneContainerViewController()
-    private let splitVC = NSSplitViewController()
+    private let splitVC = WorkspaceSplitViewController()
     private(set) var sidebar: SidebarOutlineController!
     private var editorSheet: NSWindow?
     /// What the workspace is called while nothing is in it ("Workspace 3").
@@ -17,6 +29,24 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     /// The name the user gave the workspace. Without one its tab is named
     /// after the sessions in it.
     private var customName: String?
+
+    /// Whether this workspace was taken out of a tab bar to be a window of
+    /// its own (its tab dragged out, or Window ▸ Move Tab to New Window).
+    /// Such a window is its sessions under a plain title bar: no sidebar,
+    /// no toolbar, no tab bar. It is a whole workspace again once it shares
+    /// a window with other tabs, once its sessions are gone, and when the
+    /// sidebar is asked for (View ▸ Toggle Sidebar).
+    private(set) var standsAlone = false {
+        didSet {
+            if standsAlone != oldValue { applyChrome() }
+        }
+    }
+    /// The tab group this window was last seen in, and the tabs it had.
+    private var groupSeen: (group: NSWindowTabGroup, tabs: Int)?
+    /// How the sidebar was when the workspace became a window of its own.
+    private var sidebarWasCollapsed = false
+    /// The window's toolbar, kept while the window goes without one.
+    private var toolbar: NSToolbar?
 
     init(name: String) {
         placeholderName = name
@@ -75,6 +105,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
+        self.toolbar = toolbar
 
         paneVC.onLayoutChange = { [weak self] in
             self?.window?.toolbar?.validateVisibleItems()
@@ -84,6 +115,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         paneVC.onEmptied = { [weak self] in self?.workspaceEmptied() }
         paneVC.onOpenConnection = { [weak self] connection, pane in self?.open(connection, in: pane) }
         paneVC.contextMenuProvider = { [weak self] pane in self?.paneMenu(for: pane) }
+        splitVC.sidebarToggled = { [weak self] in
+            // A window of its sessions only has no sidebar to show by
+            // itself: the whole workspace comes back, sidebar open.
+            guard let self, self.standsAlone else { return false }
+            self.sidebarWasCollapsed = false
+            self.standsAlone = false
+            return true
+        }
     }
 
     @available(*, unavailable)
@@ -100,6 +139,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         if let pane = paneVC.emptyPane { return (self, pane) }
         guard let delegate = NSApp.delegate as? AppDelegate else {
             return (self, paneVC.paneForAdoptedSession())
+        }
+        // A window of its sessions only is not where sessions collect. The
+        // next one goes where it would from the workspace window in front,
+        // or into a workspace window of its own when there is none.
+        if standsAlone {
+            if let home = delegate.frontWholeWorkspace { return home.placeForNewSession() }
+            let workspace = delegate.newWorkspaceWindow(asTab: false)
+            return (workspace, workspace.paneVC.focusedPane)
         }
         // At the end of the tab bar, so tabs stay in the order the sessions
         // were opened in whichever tab they were opened from.
@@ -136,18 +183,109 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     /// The last pane was closed or moved away. A tab with nothing in it has
-    /// no reason to stay next to others; the only tab of a window does, as
-    /// the place the next session goes.
+    /// no reason to stay next to others, nor has a window that was only its
+    /// sessions; the only tab of a window does, as the place the next
+    /// session goes.
     private func workspaceEmptied() {
         // Not from inside the click or the move that emptied it, and only if
         // it is still empty by then.
         DispatchQueue.main.async { [weak self] in
             guard let self, let window = self.window,
                   self.paneVC.contents.isEmpty, self.paneVC.paneCount == 1,
-                  self.editorSheet == nil,
-                  (window.tabbedWindows?.count ?? 1) > 1 else { return }
-            window.close()
+                  self.editorSheet == nil else { return }
+            if (window.tabbedWindows?.count ?? 1) > 1 || (self.standsAlone && !self.otherWorkspaces.isEmpty) {
+                window.close()
+            } else {
+                // The last workspace window there is: with its sidebar, to
+                // open the next session from.
+                self.standsAlone = false
+            }
         }
+    }
+
+    // MARK: A window of its own
+
+    /// Looks at the tab group the window is in. AppKit changes that without
+    /// a word to the window's delegate: a tab dragged out of the bar is the
+    /// same window in a new group of its own, while the group it was in
+    /// lives on with the tabs left behind. That, and not being alone for
+    /// any other reason (the first window, the tab that is left when the
+    /// others close), is what makes a workspace a window of its sessions
+    /// only.
+    func noteTabGroup(tellingOthers: Bool = true) {
+        guard let window, let group = window.tabGroup else { return }
+        let tabs = group.windows.count
+        let before = groupSeen
+        if before?.group !== group || before?.tabs != tabs {
+            groupSeen = (group, tabs)
+            if tabs > 1 {
+                standsAlone = false
+            } else if let before, before.tabs > 1, before.group !== group,
+                      before.group.windows.contains(where: { $0 !== window }),
+                      !paneVC.contents.isEmpty {
+                standsAlone = true
+            }
+            // A tab that is not showing is not told of anything: it hears
+            // of a change to its group from the one that is.
+            if tellingOthers {
+                for other in otherWorkspaces { other.noteTabGroup(tellingOthers: false) }
+            }
+        }
+        showOrHideTabBar()
+    }
+
+    /// Whether there is a tab bar to go back to: this is a window of its
+    /// sessions only, and a whole workspace window is open.
+    private var canRejoinTabs: Bool {
+        standsAlone && (NSApp.delegate as? AppDelegate)?.frontWholeWorkspace != nil
+    }
+
+    /// The way back for a window that has no tab left to drag: it becomes
+    /// the last tab of the workspace window in front.
+    @objc func rejoinTabs(_ sender: Any?) {
+        guard standsAlone, let window,
+              let group = (NSApp.delegate as? AppDelegate)?.frontWholeWorkspace?.window?.tabGroup else { return }
+        group.addWindow(window)
+        group.selectedWindow = window
+        window.makeKeyAndOrderFront(nil)
+        noteTabGroup()
+    }
+
+    private func applyChrome() {
+        guard let window, let sidebarItem = splitVC.splitViewItems.first else { return }
+        if standsAlone {
+            sidebarWasCollapsed = sidebarItem.isCollapsed
+            sidebarItem.isCollapsed = true
+            // Taken off, not hidden: toolbars of one kind share whether
+            // they are shown, and hiding this one hid the toolbar of every
+            // workspace opened afterwards.
+            window.toolbar = nil
+            // The keyboard does not stay behind in a sidebar that is gone.
+            paneVC.focusedPane.focus()
+        } else {
+            window.toolbar = toolbar
+            sidebarItem.isCollapsed = sidebarWasCollapsed
+        }
+        showOrHideTabBar()
+    }
+
+    /// A whole workspace shows the tab bar even with one tab, for the "+";
+    /// a window of its sessions only shows none. AppKit keeps one answer to
+    /// "the bar of a single tab" for all windows of a kind, the last one
+    /// given, and goes by it when a group changes (three tabs, one dragged
+    /// out, one closed: the last had no bar). So every workspace puts its
+    /// own bar right each time it looks.
+    private func showOrHideTabBar() {
+        guard let window, let group = window.tabGroup else { return }
+        let wanted = !standsAlone || group.windows.count > 1
+        if group.isTabBarVisible != wanted { window.toggleTabBar(nil) }
+    }
+
+    /// What the window shows around its sessions, for `--snapshot`.
+    var chromeDescription: String {
+        let sidebarShown = splitVC.splitViewItems.first?.isCollapsed == false
+        return "window=\(standsAlone ? "sessions only" : "whole") toolbar=\(window?.toolbar?.isVisible == true) "
+            + "sidebar=\(sidebarShown) tabBar=\(window?.tabGroup?.isTabBarVisible == true)"
     }
 
     // MARK: Connections
@@ -170,66 +308,70 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             let session = TerminalSessionView(connection: connection)
             pane.setContent(session)
             paneVC.setFocus(pane.id, makeFirstResponder: true)
-            Task { @MainActor in
-                do {
-                    guard let resolved = try await CredentialResolver.sshAuth(for: connection) else {
-                        session.cancelled()
-                        return
-                    }
-                    session.start(username: resolved.username, auth: resolved.auth)
-                } catch {
-                    session.failed(describe(error))
-                }
-            }
+            connect(session)
         case .rdp:
             let session = RdpSessionView(connection: connection)
             pane.setContent(session)
             paneVC.setFocus(pane.id, makeFirstResponder: true)
-            Task { @MainActor in
-                do {
-                    guard let resolved = try await CredentialResolver.passwordAuth(for: connection) else {
-                        session.cancelled()
-                        return
-                    }
-                    session.start(username: resolved.username, password: resolved.password, domain: resolved.domain)
-                } catch {
-                    session.failed(describe(error))
-                }
-            }
+            connect(session)
         case .vnc:
             let session = VncSessionView(connection: connection)
             pane.setContent(session)
             paneVC.setFocus(pane.id, makeFirstResponder: true)
-            Task { @MainActor in
-                do {
-                    guard let resolved = try await CredentialResolver.passwordAuth(for: connection) else {
-                        session.cancelled()
-                        return
-                    }
-                    session.start(username: resolved.username, password: resolved.password)
-                } catch {
-                    session.failed(describe(error))
+            connect(session)
+        }
+    }
+
+    // Finding a session's credentials and starting it: when it is opened,
+    // and each time it is reconnected.
+
+    private func connect(_ session: TerminalSessionView) {
+        let connection = session.connection
+        Task { @MainActor in
+            do {
+                guard let resolved = try await CredentialResolver.sshAuth(for: connection) else {
+                    session.cancelled()
+                    return
                 }
+                session.start(username: resolved.username, auth: resolved.auth)
+            } catch {
+                session.failed(describe(error))
             }
         }
     }
 
-    /// Opens a file browser: SFTP for SSH and SFTP connections, FTP or FTPS
-    /// for those kinds.
-    func openFiles(_ connection: Connection, in target: PaneView? = nil) {
-        guard connection.kind.usesSsh || connection.kind.isFileTransfer else {
-            Prompts.info(title: "File browsing needs SSH or FTP",
-                         message: "This connection is \(connection.kind.label). Create a File Transfer connection for the host instead.")
-            return
+    private func connect(_ session: RdpSessionView) {
+        let connection = session.connection
+        Task { @MainActor in
+            do {
+                guard let resolved = try await CredentialResolver.passwordAuth(for: connection) else {
+                    session.cancelled()
+                    return
+                }
+                session.start(username: resolved.username, password: resolved.password, domain: resolved.domain)
+            } catch {
+                session.failed(describe(error))
+            }
         }
-        guard let pane = target else {
-            let place = placeForNewSession()
-            place.workspace.openFiles(connection, in: place.pane)
-            return
+    }
+
+    private func connect(_ session: VncSessionView) {
+        let connection = session.connection
+        Task { @MainActor in
+            do {
+                guard let resolved = try await CredentialResolver.passwordAuth(for: connection) else {
+                    session.cancelled()
+                    return
+                }
+                session.start(username: resolved.username, password: resolved.password)
+            } catch {
+                session.failed(describe(error))
+            }
         }
-        let files = SftpPaneView(connection: connection)
-        pane.setContent(files)
-        paneVC.setFocus(pane.id, makeFirstResponder: true)
+    }
+
+    private func connect(_ files: SftpPaneView) {
+        let connection = files.connection
         Task { @MainActor in
             do {
                 if connection.kind.usesSsh {
@@ -252,6 +394,68 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         }
     }
 
+    // MARK: Reconnecting
+
+    /// Connects a pane's session again where it is: a session that is over
+    /// (cut off, ended by the host, failed) and one that is running (a host
+    /// that has locked takes a new connection straight to the desktop). The
+    /// connection is taken as it is saved now, and its credentials are
+    /// found again as when it was opened: a pane whose session is over
+    /// keeps none.
+    func reconnect(_ pane: PaneView, asking: Bool = true) {
+        guard let content = pane.content, content.canReconnect else { return }
+        if asking, let warning = content.reconnectWarning,
+           !Prompts.confirm(title: "Reconnect “\(content.tabTitle)”?", message: warning, ok: "Reconnect") {
+            return
+        }
+        paneVC.setFocus(pane.id, makeFirstResponder: true)
+        switch content {
+        case let session as TerminalSessionView:
+            session.prepareToReconnect(as: Self.saved(session.connection))
+            connect(session)
+        case let session as RdpSessionView:
+            session.prepareToReconnect(as: Self.saved(session.connection))
+            connect(session)
+        case let session as VncSessionView:
+            session.prepareToReconnect(as: Self.saved(session.connection))
+            connect(session)
+        case let files as SftpPaneView:
+            files.prepareToReconnect(as: Self.saved(files.connection))
+            connect(files)
+        default:
+            break
+        }
+    }
+
+    /// The connection as it is saved now: edited since the session was
+    /// opened, the reconnect goes by the edit (a corrected port, another
+    /// credential). Deleted, or made a different kind of connection, the
+    /// session keeps to what it was opened with.
+    private static func saved(_ connection: Connection) -> Connection {
+        AppModel.shared.connections.first { $0.id == connection.id && $0.kind == connection.kind } ?? connection
+    }
+
+    @objc func reconnectPane(_ sender: Any?) { reconnect(paneVC.focusedPane) }
+
+    /// Opens a file browser: SFTP for SSH and SFTP connections, FTP or FTPS
+    /// for those kinds.
+    func openFiles(_ connection: Connection, in target: PaneView? = nil) {
+        guard connection.kind.usesSsh || connection.kind.isFileTransfer else {
+            Prompts.info(title: "File browsing needs SSH or FTP",
+                         message: "This connection is \(connection.kind.label). Create a File Transfer connection for the host instead.")
+            return
+        }
+        guard let pane = target else {
+            let place = placeForNewSession()
+            place.workspace.openFiles(connection, in: place.pane)
+            return
+        }
+        let files = SftpPaneView(connection: connection)
+        pane.setContent(files)
+        paneVC.setFocus(pane.id, makeFirstResponder: true)
+        connect(files)
+    }
+
     /// Opens a terminal running the user's shell on this Mac.
     func openLocalTerminal(in target: PaneView? = nil) {
         guard let pane = target else {
@@ -266,15 +470,21 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
 
     @objc func newLocalTerminal(_ sender: Any?) { openLocalTerminal() }
 
-    /// The connection behind the focused pane, if any.
-    private var focusedConnection: Connection? {
-        switch paneVC.focusedPane.content {
+    /// The connection behind a session, if it has one (a terminal on this
+    /// Mac does not).
+    private static func connection(of content: PaneContent?) -> Connection? {
+        switch content {
         case let terminal as TerminalSessionView: return terminal.connection
         case let files as SftpPaneView: return files.connection
         case let rdp as RdpSessionView: return rdp.connection
         case let vnc as VncSessionView: return vnc.connection
         default: return nil
         }
+    }
+
+    /// The connection behind the focused pane, if any.
+    private var focusedConnection: Connection? {
+        Self.connection(of: paneVC.focusedPane.content)
     }
 
     @objc func browseFiles(_ sender: Any?) {
@@ -506,10 +716,20 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         movePane(paneVC.focusedPane, to: target)
     }
 
-    /// Header context menu: where to send the pane, and close.
+    /// Header context menu: reconnect, where to send the pane, and close.
+    /// Also what a right-click anywhere in a pane brings up once its
+    /// session is over.
     private func paneMenu(for pane: PaneView) -> NSMenu? {
-        guard pane.content != nil else { return nil }
+        guard let content = pane.content else { return nil }
         let menu = NSMenu()
+        // There for every session opened from a connection, and greyed out
+        // while the session is on its way up.
+        if Self.connection(of: content) != nil {
+            let reconnect = NSMenuItem(title: "Reconnect", action: #selector(reconnectPane(_:)), keyEquivalent: "")
+            reconnect.target = self
+            menu.addItem(reconnect)
+            menu.addItem(.separator())
+        }
         if canMoveToNewWorkspace {
             let toNew = NSMenuItem(title: "Move to New Workspace", action: #selector(movePaneToNewWorkspace(_:)), keyEquivalent: "")
             toNew.target = self
@@ -529,7 +749,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             parent.submenu = submenu
             menu.addItem(parent)
         }
-        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+        if canRejoinTabs {
+            let back = NSMenuItem(title: "Move Window Back to Tabs", action: #selector(rejoinTabs(_:)), keyEquivalent: "")
+            back.target = self
+            menu.addItem(back)
+        }
+        if let last = menu.items.last, !last.isSeparatorItem { menu.addItem(.separator()) }
         let close = NSMenuItem(title: "Close Pane", action: #selector(closePane(_:)), keyEquivalent: "")
         close.target = self
         menu.addItem(close)
@@ -577,6 +802,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(closePane(_:)): return canClosePane
+        case #selector(reconnectPane(_:)): return paneVC.focusedPane.content?.canReconnect ?? false
+        case #selector(rejoinTabs(_:)): return canRejoinTabs
         case #selector(browseFiles(_:)): return focusedConnection.map { $0.kind.usesSsh || $0.kind.isFileTransfer } ?? false
         case #selector(movePaneToNewWorkspace(_:)): return canMoveToNewWorkspace
         case #selector(movePaneToWorkspace(_:)): return paneVC.focusedPane.content != nil
@@ -595,6 +822,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
 
     // MARK: NSWindowDelegate
 
+    /// After every event the window is on screen for: the moment to see
+    /// whether its tab was dragged out or dropped among others.
+    func windowDidUpdate(_ notification: Notification) {
+        noteTabGroup()
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         let live = paneVC.sessionsToWarnAbout
         guard live > 0 else { return true }
@@ -605,7 +838,13 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
 
     func windowWillClose(_ notification: Notification) {
         paneVC.terminateAll()
+        let left = otherWorkspaces
         (NSApp.delegate as? AppDelegate)?.windowControllerDidClose(self)
+        // The tabs left behind have one neighbour fewer, and no event of
+        // their own to notice it by when a session ended by itself.
+        DispatchQueue.main.async {
+            for workspace in left { workspace.noteTabGroup(tellingOthers: false) }
+        }
     }
 
     // MARK: NSToolbarDelegate

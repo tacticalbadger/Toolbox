@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::{Algorithm, PrivateKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Server as _, Session, VerifiedPublicKey};
-use russh::{Channel, ChannelId, Pty};
+use russh::{Channel, ChannelId, Disconnect, Pty};
 use tokio::net::TcpListener;
 use toolbox_core::{SshAuth, SshConfig, SshListener, SshSession};
 
@@ -84,6 +84,18 @@ impl server::Handler for EchoServer {
         if data == [3] {
             session.eof(channel)?;
             session.close(channel)?;
+            return Ok(());
+        }
+        if data == [0x1c] {
+            // The whole connection goes, the shell's channel still open.
+            session.disconnect(Disconnect::ByApplication, "going down", "en")?;
+            return Ok(());
+        }
+        if data == [4] {
+            // A host that says the shell is done and then hangs up without
+            // closing the channel, as some network gear does on "exit".
+            session.exit_status_request(channel, 0)?;
+            session.disconnect(Disconnect::ByApplication, "bye", "en")?;
             return Ok(());
         }
         let mut out = b"echo:".to_vec();
@@ -269,6 +281,39 @@ fn remote_logout_ends_cleanly() {
     wait_until("remote close", || seen.closed.load(SeqCst));
     assert!(seen.clean.load(SeqCst), "the server hanging up is a clean end");
     assert!(seen.errors.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_lost_connection_is_not_a_clean_end() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (port, _) = start_server(&rt);
+    let dir = tempfile::tempdir().unwrap();
+    let (seen, listener) = recorder(true);
+    let session = SshSession::connect(config(port, "secret", &dir.path().join("kh")), listener);
+    wait_until("connect", || seen.connected.load(SeqCst));
+    // Ctrl-\ makes the echo server drop the connection without ending the
+    // shell first: a host that goes down, or a network that does.
+    session.write(vec![0x1c]);
+    wait_until("the connection to go", || seen.closed.load(SeqCst));
+    // Nobody logged out: the app keeps the pane, to connect again from.
+    assert!(!seen.clean.load(SeqCst), "a connection that went away is not a clean end");
+    assert_eq!(*seen.errors.lock().unwrap(), ["The connection to the host was lost."]);
+}
+
+#[test]
+fn a_shell_that_exited_before_the_host_hung_up_ended_cleanly() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (port, _) = start_server(&rt);
+    let dir = tempfile::tempdir().unwrap();
+    let (seen, listener) = recorder(true);
+    let session = SshSession::connect(config(port, "secret", &dir.path().join("kh")), listener);
+    wait_until("connect", || seen.connected.load(SeqCst));
+    // Ctrl-D: the echo server reports the shell's exit and drops the
+    // connection, without closing the channel in between.
+    session.write(vec![4]);
+    wait_until("the host to hang up", || seen.closed.load(SeqCst));
+    assert!(seen.clean.load(SeqCst), "the shell had ended: a logout, whatever the host did next");
+    assert!(seen.errors.lock().unwrap().is_empty(), "{:?}", seen.errors.lock().unwrap());
 }
 
 #[test]

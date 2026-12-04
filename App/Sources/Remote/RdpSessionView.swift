@@ -42,7 +42,7 @@ enum RdpPreferences {
 /// pointer, and the Mac's clipboard is shared with the remote desktop while
 /// the pane has the keyboard.
 final class RdpSessionView: NSView, PaneContent {
-    let connection: Connection
+    private(set) var connection: Connection
 
     private var session: RdpSession?
     private var bridge: RdpBridge?
@@ -65,6 +65,9 @@ final class RdpSessionView: NSView, PaneContent {
     private var trackingArea: NSTrackingArea?
     private var modifierFlags: NSEvent.ModifierFlags = []
     private var terminated = false
+    /// The session is over (it failed, the host ended it, or it never got
+    /// its credentials) and has not been started again.
+    private var ended = false
     private let status = NSTextField(wrappingLabelWithString: "")
     private let notice = NSTextField(wrappingLabelWithString: "")
     private var noticeHide: DispatchWorkItem?
@@ -110,6 +113,9 @@ final class RdpSessionView: NSView, PaneContent {
     var onStateChange: (() -> Void)?
     var onFocus: (() -> Void)?
     var onSessionEnded: ((Bool) -> Void)?
+    /// Also while it is running: the desktop is still there afterwards, and
+    /// a new connection is how to get past a host that has locked.
+    var canReconnect: Bool { !terminated && (isLive || ended) }
 
     init(connection: Connection) {
         self.connection = connection
@@ -124,7 +130,8 @@ final class RdpSessionView: NSView, PaneContent {
         layer?.addSublayer(surfaceLayer)
 
         status.alignment = .center
-        status.textColor = .secondaryLabelColor
+        // Read against black or a darkened desktop, whatever the Mac's appearance.
+        status.textColor = NSColor(white: 0.85, alpha: 1)
         status.font = NSFont.systemFont(ofSize: 13)
         status.translatesAutoresizingMaskIntoConstraints = false
         addSubview(status)
@@ -234,11 +241,48 @@ final class RdpSessionView: NSView, PaneContent {
     }
 
     func cancelled() {
-        setStatus("Cancelled")
+        setEnded("Cancelled")
     }
 
     func failed(_ message: String) {
-        setStatus(message)
+        setEnded(message)
+    }
+
+    /// The session is over, with what to say about it. The last picture of
+    /// the desktop stays, darkened: it is not the desktop any more, and the
+    /// words are read against it.
+    private func setEnded(_ text: String) {
+        ended = true
+        surfaceLayer.opacity = 0.25
+        setStatus("\(text)\n\n\(reconnectHint)")
+    }
+
+    /// Ends the session as it is, without closing the pane, so that `start`
+    /// can be called again as when the pane was opened. `connection` is the
+    /// connection as it is saved now.
+    func prepareToReconnect(as connection: Connection) {
+        guard !terminated else { return }
+        if session != nil { log("session: closed here, to connect again") }
+        self.connection = connection
+        title = connection.name
+        pendingResize?.cancel()
+        pasteboardTimer?.invalidate()
+        pasteboardTimer = nil
+        clipboardReady = false
+        hadKeyboard = false
+        offeredChangeCount = nil
+        remoteTextWaiting = false
+        bridge?.detach()
+        bridge = nil
+        session?.close()
+        session = nil
+        remotePointer = .default
+        isLive = false
+        ended = false
+        lastError = nil
+        password = ""
+        surfaceLayer.opacity = 0.25
+        setStatus("Resolving credentials for \(connection.name)…")
     }
 
     func focus() {
@@ -262,6 +306,8 @@ final class RdpSessionView: NSView, PaneContent {
     }
 
     private func connect() {
+        ended = false
+        lastError = nil
         let (width, height) = pixelSize()
         lastRequestedSize = (width, height)
         logSession = ClipboardLog.newSession()
@@ -363,6 +409,11 @@ final class RdpSessionView: NSView, PaneContent {
         frameHeight = Int(height)
         incomingSurface = nil
         show(IOSurfaceLookup(surfaceID))
+        // After a reconnect: the new desktop at full strength, at once.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        surfaceLayer.opacity = 1
+        CATransaction.commit()
         // Some servers ignore the size asked for at connect; bring the desktop
         // to the pane's pixel size through Display Control.
         let wanted = pixelSize()
@@ -411,7 +462,7 @@ final class RdpSessionView: NSView, PaneContent {
     }
 
     func handleClosed(_ reason: String, clean: Bool) {
-        log("session: ended\(clean ? "" : " with an error")")
+        log("session: ended\(clean ? "" : (lastError == nil ? " by the host" : " with an error"))")
         remotePointer = .default
         isLive = false
         session = nil
@@ -419,17 +470,26 @@ final class RdpSessionView: NSView, PaneContent {
         hadKeyboard = false
         pasteboardTimer?.invalidate()
         pasteboardTimer = nil
+        // A reconnect finds the credentials again; a pane whose session is
+        // over holds none.
+        password = ""
         guard !terminated else { return }
         if clean {
+            ended = true
             setStatus("Session ended: \(reason)")
             onSessionEnded?(true)
-        } else {
-            // Keep the specific error on screen; the close reason is generic.
-            var text = lastError.map { "Disconnected: \($0)" } ?? "Disconnected: \(reason)"
+        } else if let lastError {
+            // A failure. Keep the specific error on screen; the close
+            // reason is generic.
+            var text = "Disconnected: \(lastError)"
             if usesFastGraphics {
                 text += "\n\nIf this host keeps dropping the session, switch off View ▸ Remote Desktop ▸ Fast Graphics and reconnect."
             }
-            setStatus(text)
+            setEnded(text)
+            onSessionEnded?(false)
+        } else {
+            // The host ended the session and said why.
+            setEnded(reason)
             onSessionEnded?(false)
         }
     }
