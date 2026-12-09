@@ -1091,15 +1091,17 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-09, on `main`: **sessions open as tabs of one workspace,
-and the toolbar has a search field. Built and checked on the laptop, not
-released yet.** `VERSION` is still 0.6.1 and installed copies have none
-of it. The owner read the report, which named what is not verified, and
-asked for the commit and a release as 0.6.2 ("commit the changes, build
-the app and publish as release 0.6.2"; the number is theirs, the session
-had suggested 0.7.0). Whether they tried the build first they did not
-say. This commit is the change; the version and the release follow.
-0.6.1 itself is as recorded further down.
+As of 2026-12-09, on `main`: **Toolbox 0.6.2 is being released from the
+laptop.** It is 0.6.1 plus sessions as tabs of one workspace and the
+search field in the toolbar, which the commit before this one holds;
+this commit sets the version and adds `docs/release-notes/0.6.2.md`. The
+owner read the report, which named what is not verified, and asked for
+the commit and a release as 0.6.2 ("commit the changes, build the app
+and publish as release 0.6.2"; the number is theirs, the session had
+suggested 0.7.0). Whether they tried the build first they did not say.
+If the commit after this one does not record the release, it was not
+published: look at the Releases page before believing either. 0.6.1
+itself is as recorded further down.
 
 What the owner asked for (2026-12-09, with a picture of Royal TSX): "a
 searchfield needs to be on the right side of the application window as
