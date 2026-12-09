@@ -1,19 +1,19 @@
 import AppKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var controllers: [WorkspaceWindowController] = []
 
     /// The workspace windows, in the order they were opened.
     var workspaces: [WorkspaceWindowController] { controllers }
 
-    /// Every session of every tab of every workspace.
+    /// Every session of every pane of every workspace, showing or not.
     var sessions: [PaneContent] {
-        controllers.flatMap(\.tabs).flatMap { $0.paneVC.contents }
+        controllers.flatMap { $0.paneVC.contents }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // A workspace's tabs are its own, one for every session; the
+        // The tabs are the panes' own, one for every session; the
         // system's window tabs, and its menu items for them, are not used.
         NSWindow.allowsAutomaticWindowTabbing = false
         RdpPreferences.registerDefaults()
@@ -160,83 +160,136 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 }
             }
         }
-        // Testing aid: show the nth tab of the first workspace (from 1)
-        // after 3 s, as a click on it does, and the last one again after
-        // 6 s, to see what a session shows after its tab was out of sight.
-        // `--demo-select-tab-stay` leaves it at the first of the two.
-        if let index = args.firstIndex(of: "--demo-select-tab"), index + 1 < args.count, let number = Int(args[index + 1]) {
+        // The tab aids count the tabs of the first workspace from 1, pane
+        // after pane in the order of the layout, as they are at that
+        // moment; panes are counted the same way.
+        func tab(_ number: Int) -> (pane: PaneView, tab: SessionTab)? {
+            let all = controller.paneVC.panesInOrder.flatMap { pane in pane.tabs.map { (pane, $0) } }
+            return all.indices.contains(number - 1) ? all[number - 1] : nil
+        }
+        func number(after flag: String) -> Int? {
+            args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil }
+        }
+        // Testing aid: show the nth tab after 3 s, as a click on it does,
+        // and the last one again after 6 s, to see what a session shows
+        // after its tab was out of sight. `--demo-select-tab-stay` leaves
+        // it at the first of the two.
+        if let wanted = number(after: "--demo-select-tab") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                guard controller.tabs.indices.contains(number - 1) else {
-                    NSLog("--demo-select-tab: there is no tab \(number)")
+                guard let (pane, picked) = tab(wanted) else {
+                    NSLog("--demo-select-tab: there is no tab \(wanted)")
                     return
                 }
-                controller.select(controller.tabs[number - 1])
-                NSLog("%@", "select-tab: tab \(number) (\(controller.selectedTab.title)) is showing")
+                controller.paneVC.setFocus(pane.id, makeFirstResponder: false)
+                pane.select(picked, takingKeyboard: true)
+                NSLog("%@", "select-tab: tab \(wanted) (\(picked.title)) is showing")
                 guard !args.contains("--demo-select-tab-stay") else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                    if let last = controller.tabs.last { controller.select(last) }
+                    guard let last = pane.tabs.last else { return }
+                    controller.paneVC.setFocus(pane.id, makeFirstResponder: false)
+                    pane.select(last, takingKeyboard: true)
                 }
             }
         }
         // Testing aid: `--demo-next-tab` does Window ▸ Show Next Tab in the
-        // first workspace after 3 s, from whatever has the keyboard there,
-        // up the responder chain.
+        // first workspace after 6 s (after the drops of `--demo-drop`),
+        // from whatever has the keyboard there, up the responder chain.
         if args.contains("--demo-next-tab") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                let before = controller.selectedTab.title
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                let before = controller.paneVC.focusedPane.selectedTab?.title ?? "-"
                 let taken = controller.window?.firstResponder?
                     .tryToPerform(#selector(WorkspaceWindowController.showNextTab(_:)), with: nil)
-                NSLog("%@", "next-tab: \(taken == true ? "taken" : "nobody took it"): \(before) -> \(controller.selectedTab.title)")
+                NSLog("%@", "next-tab: \(taken == true ? "taken" : "nobody took it"): \(before) -> "
+                    + (controller.paneVC.focusedPane.selectedTab?.title ?? "-"))
             }
         }
         // Testing aid: `--demo-control-tab` presses ⌃Tab after 9 s and
         // again after 10.5 s, then ⌃⇧Tab after 12 s, with the keyboard
         // wherever it is (after `--demo-select-tab`: in a session), and
-        // logs which tab each left showing. Only an app in front has a key
-        // window to press them in.
+        // logs which tab each left showing in the pane that has the focus.
+        // Only an app in front has a key window to press them in.
         if args.contains("--demo-control-tab") {
             for (delay, back) in [(9.0, false), (10.5, false), (12.0, true)] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                    let before = controller.selectedTab.title
+                    let before = controller.paneVC.focusedPane.selectedTab?.title ?? "-"
                     let holder = controller.window?.firstResponder.map { String(describing: type(of: $0)) } ?? "nothing"
                     let pressed = ShortcutPress.controlTab(back: back)
                     NSLog("%@", "control-tab: \(back ? "⌃⇧Tab" : "⌃Tab") with the keyboard in \(holder): "
-                        + (pressed ? "\(before) -> \(controller.selectedTab.title)" : "not in front, nothing pressed"))
+                        + (pressed ? "\(before) -> \(controller.paneVC.focusedPane.selectedTab?.title ?? "-")"
+                            : "not in front, nothing pressed"))
                 }
             }
         }
-        // Testing aid: `--demo-close-tab <n>` closes the nth tab of the
-        // first workspace after 3 s, as its × does, without the question.
-        if let index = args.firstIndex(of: "--demo-close-tab"), index + 1 < args.count, let number = Int(args[index + 1]) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                guard controller.tabs.indices.contains(number - 1) else {
-                    NSLog("--demo-close-tab: there is no tab \(number)")
+        // Testing aid: `--demo-close-tab <n>` closes the nth tab after
+        // 6 s (after the drops of `--demo-drop`), as its × does, without
+        // the question.
+        if let wanted = number(after: "--demo-close-tab") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                guard let (pane, picked) = tab(wanted) else {
+                    NSLog("--demo-close-tab: there is no tab \(wanted)")
                     return
                 }
-                let tab = controller.tabs[number - 1]
-                NSLog("%@", "close-tab: tab \(number) (\(tab.title))")
-                controller.close(tab, asking: false)
+                NSLog("%@", "close-tab: tab \(wanted) (\(picked.title))")
+                controller.close(picked, in: pane, asking: false)
+            }
+        }
+        // Testing aid: `--demo-drop <what> <pane> <where>` (repeatable)
+        // lets a tab or a sidebar connection go on a pane as a drag does,
+        // without a mouse (see DropCheck): `<what>` is a tab's number or a
+        // connection's id, `<where>` one of left, right, top, bottom,
+        // center and strip. The first after 3 s, each further one 1.5 s
+        // later. `--demo-drag-out <n>` lets the nth tab go outside every
+        // window after 3 s, which makes it a window of its own.
+        let drops = args.indices.filter { args[$0] == "--demo-drop" && $0 + 3 < args.count }
+            .map { (args[$0 + 1], Int(args[$0 + 2]) ?? 0, args[$0 + 3]) }
+        for (position, (what, paneNumber, place)) in drops.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3 + Double(position) * 1.5) {
+                let panes = controller.paneVC.panesInOrder
+                guard panes.indices.contains(paneNumber - 1) else {
+                    NSLog("--demo-drop: there is no pane \(paneNumber)")
+                    return
+                }
+                let pane = panes[paneNumber - 1]
+                if let wanted = Int(what) {
+                    guard let (_, picked) = tab(wanted) else {
+                        NSLog("--demo-drop: there is no tab \(wanted)")
+                        return
+                    }
+                    DropCheck.drop(picked, on: pane, at: place, paneNumber: paneNumber, in: controller)
+                } else if let connection = AppModel.shared.connections.first(where: { $0.id == what || $0.name == what }) {
+                    DropCheck.drop(connection, on: pane, at: place, paneNumber: paneNumber, in: controller)
+                } else {
+                    NSLog("--demo-drop: neither a tab's number nor a connection: \(what)")
+                }
+            }
+        }
+        if let wanted = number(after: "--demo-drag-out") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                guard let (pane, picked) = tab(wanted) else {
+                    NSLog("--demo-drag-out: there is no tab \(wanted)")
+                    return
+                }
+                DropCheck.letGoOutside(picked, of: pane, in: controller)
             }
         }
         // Testing aids: `--demo-new-workspace` opens a second workspace
         // after 2 s, as File ▸ New Workspace does, and `--demo-move-tab <n>`
         // moves the nth tab of the first workspace into the newest one
-        // after 4 s, as dropping it on that window does.
+        // after 4 s, as Move to Workspace in the tab's menu does.
         if args.contains("--demo-new-workspace") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 self.newWorkspace(nil)
                 NSLog("new-workspace: \(self.controllers.count) workspaces")
             }
         }
-        if let index = args.firstIndex(of: "--demo-move-tab"), index + 1 < args.count, let number = Int(args[index + 1]) {
+        if let wanted = number(after: "--demo-move-tab") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-                guard controller.tabs.indices.contains(number - 1), let target = self.controllers.last, target !== controller else {
-                    NSLog("--demo-move-tab: there is no tab \(number), or no other workspace")
+                guard let (_, picked) = tab(wanted), let target = self.controllers.last, target !== controller else {
+                    NSLog("--demo-move-tab: there is no tab \(wanted), or no other workspace")
                     return
                 }
-                let tab = controller.tabs[number - 1]
-                NSLog("%@", "move-tab: tab \(number) (\(tab.title)) to workspace \(self.controllers.count)")
-                controller.move(tab, to: target)
+                let moved = target.paneVC.drop(picked.id, on: target.paneVC.focusedPane, .strip(Int.max))
+                NSLog("%@", "move-tab: tab \(wanted) (\(picked.title)) to workspace \(self.controllers.count): \(moved ? "moved" : "refused")")
             }
         }
         // Testing aid: `--demo-search <text>` types into the toolbar's
@@ -270,18 +323,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 }
             }
         }
-        // Testing aid: bring every other tab's sessions into the first
-        // tab, the way Move Pane to Tab does, after 3 s.
-        if args.contains("--demo-merge") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                guard let first = controller.tabs.first else { return }
-                for other in self.controllers.flatMap(\.tabs) where other !== first {
-                    while let pane = other.paneVC.panesInOrder.first(where: { $0.content != nil }) {
-                        controller.movePane(pane, to: first)
-                    }
-                }
-            }
-        }
         // Testing aid: ⌘V into the sidebar's filter, before and after that
         // connection is opened (see FilterPasteCheck).
         if let index = args.firstIndex(of: "--demo-filter-paste"), index + 1 < args.count {
@@ -306,27 +347,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 RdpKeysCheck.run()
             }
         }
-        // Testing aid: split the focused pane shortly after launch, which
-        // resizes what is in it.
+        // Testing aid: do Split Right after 2 s, which makes an empty pane
+        // beside the one that has the focus and resizes what is in that
+        // one. A second ahead of `--demo-drop`, which can then put a tab
+        // into the empty pane.
         if args.contains("--demo-split") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 controller.splitRight(nil)
+                NSLog("%@", "split: \(DropCheck.layout(of: controller))")
             }
         }
-        // Testing aid: `--demo-detach-tab <n>` takes the nth tab of the
-        // first workspace (from 1) out of its strip after 3 s, as Window ▸
-        // Move Tab to New Window does and as dragging it out does. The
-        // window it becomes is the newest workspace: the second, when
-        // there was one.
-        if let index = args.firstIndex(of: "--demo-detach-tab"), index + 1 < args.count, let number = Int(args[index + 1]) {
+        // Testing aid: `--demo-detach-tab <n>` makes the nth tab a window
+        // of its own after 3 s, as Move Tab to New Window does. That
+        // window is the newest workspace: the second, when there was one.
+        if let wanted = number(after: "--demo-detach-tab") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                guard controller.tabs.indices.contains(number - 1) else {
-                    NSLog("--demo-detach-tab: there is no tab \(number)")
+                guard let (_, picked) = tab(wanted) else {
+                    NSLog("--demo-detach-tab: there is no tab \(wanted)")
                     return
                 }
-                let tab = controller.tabs[number - 1]
-                let made = controller.detach(tab) != nil
-                NSLog("%@", "detach-tab: tab \(number) (\(tab.title)) \(made ? "is a window of its own" : "was left where it is")")
+                let made = controller.detach(picked) != nil
+                NSLog("%@", "detach-tab: tab \(wanted) (\(picked.title)) \(made ? "is a window of its own" : "was left where it is")")
             }
         }
         // Testing aid: `--demo-terminal-from <n>` opens a local terminal
@@ -412,23 +453,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
            let after = Double(args[index + 1]) {
             DispatchQueue.main.asyncAfter(deadline: .now() + after) { ReconnectCheck.run() }
         }
-        // Testing aid: move the focused pane into a fresh tab after 5 s,
-        // as Pane ▸ Move Pane to New Tab does. That is for a pane of a tab
-        // with more than one, which `--demo-merge` makes two seconds
-        // earlier.
-        if args.contains("--demo-move") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                let pane = controller.paneVC.focusedPane.content?.tabTitle ?? "an empty pane"
-                let before = controller.tabs.count
-                controller.movePaneToNewTab(nil)
-                NSLog("%@", "move: \(pane): tabs \(before) -> \(controller.tabs.count), showing \(controller.selectedTab.title)")
-            }
-        }
-        // Testing aid: close the focused pane shortly after launch, the way
-        // its × button would.
+        // Testing aid: close the pane that has the focus, with every tab in
+        // it, after 6 s (after the drops of `--demo-drop`), as File ▸ Close
+        // Pane does, without the question.
         if args.contains("--demo-close") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
                 controller.paneVC.closePane(controller.paneVC.focusedPane.id)
+                NSLog("%@", "close-pane: \(DropCheck.layout(of: controller))")
             }
         }
         // Testing aids: open an editor sheet straight away.
@@ -596,12 +627,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if let front { workspace.matchSidebar(of: front) }
     }
 
-    /// File ▸ New Tab and File ▸ New Local Terminal end up here when no
-    /// workspace window is open to take them.
-    @objc func newTab(_ sender: Any?) {
-        newWorkspaceWindow()
-    }
-
+    /// File ▸ New Local Terminal ends up here when no workspace window is
+    /// open to take it.
     @objc func newLocalTerminal(_ sender: Any?) {
         newWorkspaceWindow().openLocalTerminal()
     }
@@ -614,21 +641,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         return inFront ?? controllers.first { !$0.standsAlone }
     }
 
-    /// The tab with that id and the workspace it is in.
-    func tab(_ id: UUID) -> (WorkspaceWindowController, SessionTab)? {
+    /// The tab with that id, with the workspace and the pane it is in.
+    func tab(_ id: UUID) -> (WorkspaceWindowController, PaneView, SessionTab)? {
         for workspace in controllers {
-            if let tab = workspace.tabs.first(where: { $0.id == id }) { return (workspace, tab) }
+            for pane in workspace.paneVC.panesInOrder {
+                if let tab = pane.tab(id) { return (workspace, pane, tab) }
+            }
         }
         return nil
     }
 
-    func workspace(holding tab: SessionTab) -> WorkspaceWindowController? {
-        controllers.first { $0.tabs.contains { $0 === tab } }
-    }
-
-    /// A new workspace window: with a blank tab, or made of a tab that was
-    /// taken out of another workspace (`standsAlone`: showing that tab's
-    /// sessions only, in a window of the size and at the place given).
+    /// A new workspace window: with an empty pane, or made of a tab that
+    /// was taken out of another workspace (`standsAlone`: showing that
+    /// session only, in a window of the size and at the place given).
     @discardableResult
     func newWorkspaceWindow(adopting tab: SessionTab? = nil, standsAlone: Bool = false,
                             contentSize: NSSize? = nil, topLeft: NSPoint? = nil) -> WorkspaceWindowController {
@@ -648,25 +673,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         return controller
-    }
-
-    /// Fills the "Move Pane to Tab" submenu with the other tabs.
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let current = (NSApp.keyWindow?.windowController as? WorkspaceWindowController)
-            ?? (NSApp.mainWindow?.windowController as? WorkspaceWindowController)
-        for tab in controllers.flatMap(\.tabs) where tab !== current?.selectedTab {
-            let item = NSMenuItem(title: tab.title,
-                                  action: #selector(WorkspaceWindowController.movePaneToTab(_:)),
-                                  keyEquivalent: "")
-            item.representedObject = tab
-            menu.addItem(item)
-        }
-        if menu.items.isEmpty {
-            let none = NSMenuItem(title: "No Other Tabs", action: nil, keyEquivalent: "")
-            none.isEnabled = false
-            menu.addItem(none)
-        }
     }
 
     func windowControllerDidClose(_ controller: WorkspaceWindowController) {

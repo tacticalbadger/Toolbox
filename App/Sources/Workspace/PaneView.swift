@@ -1,9 +1,5 @@
 import AppKit
 
-extension NSPasteboard.PasteboardType {
-    static let pane = NSPasteboard.PasteboardType("com.dobbs.toolbox.pane")
-}
-
 /// Something that can live in a pane: a terminal, a file browser, an RDP
 /// or VNC surface.
 @MainActor
@@ -17,10 +13,10 @@ protocol PaneContent: AnyObject {
     /// The session is over. `true` for a clean end (sign-out, logout,
     /// closed by us), `false` after a failure worth leaving on screen.
     var onSessionEnded: ((Bool) -> Void)? { get set }
-    /// A short name for the workspace's tab. The pane's own title can be
+    /// A short name for the session's tab. The session's own title can be
     /// longer and change more often.
     var tabTitle: String { get }
-    /// What closing the pane would interrupt, as a sentence for the
+    /// What closing the session would interrupt, as a sentence for the
     /// question that is asked first; `nil` closes without asking.
     var closeWarning: String? { get }
     /// Whether the session can be connected again where it is: it was
@@ -41,45 +37,12 @@ extension PaneContent {
     var reconnectWarning: String? { nil }
 
     /// The session is over and can be connected again: what a right-click
-    /// anywhere in its pane is for.
+    /// anywhere in it is for.
     var awaitsReconnect: Bool { canReconnect && !isLive }
 }
 
-/// What a pane says under the reason a session ended.
+/// What a session says under the reason it ended.
 let reconnectHint = "Right-click to reconnect."
-
-/// The strip above a session; dragging it moves the pane.
-final class PaneHeaderView: NSView {
-    var onBeginDrag: ((NSEvent) -> Void)?
-    var onClick: (() -> Void)?
-    var menuProvider: (() -> NSMenu?)?
-    private var downPoint: NSPoint?
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        menuProvider?()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        downPoint = event.locationInWindow
-        onClick?()
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let start = downPoint else { return }
-        if hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 4 {
-            downPoint = nil
-            onBeginDrag?(event)
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        downPoint = nil
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .openHand)
-    }
-}
 
 /// Translucent highlight of where a drop would land.
 final class DropOverlayView: NSView {
@@ -111,134 +74,272 @@ final class DropOverlayView: NSView {
     }
 }
 
-/// One cell of the workspace layout: a header strip plus the session view,
-/// or a placeholder when empty. Panes can be dragged by their header and
-/// accept drops of other panes and of sidebar connections.
-final class PaneView: NSView, NSDraggingSource {
+/// One pane of a workspace's layout: a strip of tabs and, under it, the
+/// session of the tab that is showing. The sessions of its other tabs lie
+/// in the same place, hidden: they stay in the window, so that each keeps
+/// the size, the screen and the window it is drawn for. A pane with no
+/// tab says what it is for. Tabs and sidebar connections are dropped on
+/// the strip, on an edge of the pane (a new pane there) and on its middle
+/// (a tab of this pane).
+final class PaneView: NSView {
     let id: UUID
-    private(set) var content: PaneContent?
+    private(set) var tabs: [SessionTab] = []
+    private(set) var selectedTab: SessionTab?
+    /// The session that is showing.
+    var content: PaneContent? { selectedTab?.content }
+
     var onFocusRequest: (() -> Void)?
-    var onCloseRequest: (() -> Void)?
-    var onDropPane: ((UUID, DropZone) -> Void)?
-    var onDropConnection: ((Connection, DropZone) -> Void)?
-    /// Context menu for the header (move to workspace, close).
-    var contextMenuProvider: (() -> NSMenu?)?
-    /// The session came, went, changed its title, or started or stopped
-    /// running.
-    var onContentChange: (() -> Void)?
+    /// A tab came, went, was shown or moved, or its name or its session's
+    /// state changed.
+    var onTabsChange: (() -> Void)?
+    /// The pane's last tab was closed or moved away.
+    var onEmptied: (() -> Void)?
+    /// A tab's × was pressed. Closing it, after a question where one is
+    /// due, is the workspace's business.
+    var onCloseRequest: ((SessionTab) -> Void)?
+    var onRenameRequest: ((SessionTab) -> Void)?
+    var tabMenuProvider: ((SessionTab) -> NSMenu?)?
+    /// Whether a tab let go there would be taken.
+    var canDropTab: ((UUID, PaneDrop) -> Bool)?
+    var onDropTab: ((UUID, PaneDrop) -> Void)?
+    var onDropConnection: ((Connection, PaneDrop) -> Void)?
+    /// A tab of this pane was dragged out of every workspace window.
+    var onDetachTab: ((UUID, NSPoint) -> Void)?
 
     var isFocused = false {
         didSet { updateBorder() }
     }
 
-    /// Whether to draw the focus border at all (pointless with a single pane).
+    /// Whether to show which pane has the focus at all (pointless with a
+    /// single pane).
     var showsFocusRing = false {
         didSet { updateBorder() }
     }
 
-    private let header = PaneHeaderView()
-    private let statusDot = NSView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let placeholder = NSTextField(wrappingLabelWithString: "No session\n\nDouble-click a connection in the sidebar, drag one here,\nor press ⌘N to create one. ⇧⌘T opens a terminal on this Mac.")
+    let tabBar = SessionTabBar()
+    private let body = NSView()
+    private let placeholder = NSTextField(wrappingLabelWithString: "No session\n\nDouble-click a connection in the sidebar, or drag one here.\nDrag a tab here to move its session to this side.\n⇧⌘T opens a terminal on this Mac.")
     private let dropOverlay = DropOverlayView()
-    private var contentConstraints: [NSLayoutConstraint] = []
+    private var barHeight: NSLayoutConstraint?
 
     init(id: UUID) {
         self.id = id
         super.init(frame: .zero)
         wantsLayer = true
         layer?.borderWidth = 1
-        buildHeader()
-        buildPlaceholder()
-        dropOverlay.translatesAutoresizingMaskIntoConstraints = false
-        dropOverlay.zone = nil
+
+        placeholder.alignment = .center
+        placeholder.textColor = .tertiaryLabelColor
+        placeholder.font = NSFont.systemFont(ofSize: 13)
+        for view in [tabBar, body, placeholder, dropOverlay] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+        addSubview(body)
+        addSubview(tabBar)
+        body.addSubview(placeholder)
         addSubview(dropOverlay)
+        dropOverlay.zone = nil
+        tabBar.isHidden = true
+        let height = tabBar.heightAnchor.constraint(equalToConstant: 0)
+        barHeight = height
         NSLayoutConstraint.activate([
+            height,
+            tabBar.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            tabBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
+            tabBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
+            body.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
+            body.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+            placeholder.centerXAnchor.constraint(equalTo: body.centerXAnchor),
+            placeholder.centerYAnchor.constraint(equalTo: body.centerYAnchor),
+            placeholder.widthAnchor.constraint(lessThanOrEqualTo: body.widthAnchor, constant: -40),
             dropOverlay.topAnchor.constraint(equalTo: topAnchor),
             dropOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
             dropOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
             dropOverlay.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        registerForDraggedTypes([.pane, .sidebarNode])
+
+        tabBar.onSelect = { [weak self] id in
+            guard let self, let tab = self.tab(id) else { return }
+            if !self.isFocused { self.onFocusRequest?() }
+            self.select(tab, takingKeyboard: true)
+        }
+        tabBar.onClose = { [weak self] id in
+            guard let self, let tab = self.tab(id) else { return }
+            self.onCloseRequest?(tab)
+        }
+        tabBar.onRename = { [weak self] id in
+            guard let self, let tab = self.tab(id) else { return }
+            self.onRenameRequest?(tab)
+        }
+        tabBar.menuProvider = { [weak self] id in
+            guard let self, let tab = self.tab(id) else { return nil }
+            return self.tabMenuProvider?(tab)
+        }
+        tabBar.onDrop = { [weak self] id, slot in self?.onDropTab?(id, .strip(slot)) }
+        tabBar.onDropConnection = { [weak self] connection, slot in self?.onDropConnection?(connection, .strip(slot)) }
+        tabBar.onDetach = { [weak self] id, point in self?.onDetachTab?(id, point) }
+
+        registerForDraggedTypes([.sessionTab, .sidebarNode])
         updateBorder()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    // MARK: Content
+    // MARK: Tabs
 
-    func setContent(_ newContent: PaneContent?) {
-        content?.terminate()
-        attach(newContent)
+    func tab(_ id: UUID) -> SessionTab? {
+        tabs.first { $0.id == id }
     }
 
-    /// Detaches the content without ending its session, for moving it to
-    /// another pane.
-    func takeContent() -> PaneContent? {
-        let current = content
-        attach(nil)
-        return current
+    func holds(_ tab: SessionTab) -> Bool {
+        tabs.contains { $0 === tab }
     }
 
-    private func attach(_ newContent: PaneContent?) {
-        content?.view.removeFromSuperview()
-        content?.onTitleChange = nil
-        content?.onStateChange = nil
-        content?.onFocus = nil
-        content?.onSessionEnded = nil
-        NSLayoutConstraint.deactivate(contentConstraints)
-        contentConstraints = []
-        content = newContent
+    private func keyboardIsInside(_ view: NSView) -> Bool {
+        (window?.firstResponder as? NSView)?.isDescendant(of: view) == true
+    }
 
-        guard let newContent else {
-            header.isHidden = true
-            placeholder.isHidden = false
-            titleLabel.stringValue = ""
-            onContentChange?()
-            return
-        }
-
-        header.isHidden = false
-        placeholder.isHidden = true
-        titleLabel.stringValue = newContent.title
-        newContent.onTitleChange = { [weak self] title in
-            self?.titleLabel.stringValue = title
-            self?.onContentChange?()
-        }
-        newContent.onStateChange = { [weak self] in
-            self?.refreshStatus()
-            // The tab above shows whether its sessions are running.
-            self?.onContentChange?()
-        }
-        newContent.onFocus = { [weak self] in
+    /// Takes a tab in, at the end of the strip or before the tab at
+    /// `slot`: a new session, or one that arrives from another pane or
+    /// window with its session running. It is shown unless told not to.
+    func add(_ tab: SessionTab, at slot: Int? = nil, showing: Bool = true) {
+        guard !holds(tab) else { return }
+        let content = tab.content
+        content.onTitleChange = { [weak self] _ in self?.tabsChanged() }
+        content.onStateChange = { [weak self] in self?.tabsChanged() }
+        content.onFocus = { [weak self] in
             guard let self, !self.isFocused else { return }
             self.onFocusRequest?()
         }
-        // A clean end (sign-out, logout) takes the pane with it after a
+        // A clean end (sign-out, logout) takes the tab with it after a
         // moment; a failure stays visible so the message can be read.
-        newContent.onSessionEnded = { [weak self, weak newContent] clean in
+        content.onSessionEnded = { [weak self, weak tab] clean in
             guard clean else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                 MainActor.assumeIsolated {
-                    guard let self, let ended = newContent, self.content === ended else { return }
-                    self.onCloseRequest?()
+                    guard let self, let tab, self.holds(tab) else { return }
+                    self.close(tab)
                 }
             }
         }
-
-        let view = newContent.view
+        tabs.insert(tab, at: min(max(slot ?? tabs.count, 0), tabs.count))
+        let view = content.view
+        view.isHidden = true
         view.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(view, positioned: .below, relativeTo: dropOverlay)
-        contentConstraints = [
-            view.topAnchor.constraint(equalTo: header.bottomAnchor),
-            view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
-            view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
-            view.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
-        ]
-        NSLayoutConstraint.activate(contentConstraints)
-        refreshStatus()
-        onContentChange?()
+        body.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: body.topAnchor),
+            view.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+        ])
+        if showing || selectedTab == nil {
+            select(tab)
+        } else {
+            tabsChanged()
+        }
+    }
+
+    /// Shows a tab. The keyboard goes to its session when the tab was
+    /// asked for (`takingKeyboard`), and also when it was in the session
+    /// that stops showing: AppKit would leave it in a view that is hidden,
+    /// and keys would go on to a session nobody sees.
+    func select(_ tab: SessionTab, takingKeyboard: Bool = false) {
+        guard holds(tab) else { return }
+        let keyboardLeft = selectedTab.map { $0 !== tab && keyboardIsInside($0.content.view) } ?? false
+        selectedTab = tab
+        for other in tabs {
+            other.content.view.isHidden = other !== tab
+        }
+        if takingKeyboard || keyboardLeft { tab.content.focus() }
+        tabsChanged()
+    }
+
+    /// Shows the tab after the one showing (`-1`: the one before), round
+    /// the end of the strip.
+    func selectNeighbor(_ delta: Int) {
+        guard tabs.count > 1, let index = tabs.firstIndex(where: { $0 === selectedTab }) else { return }
+        select(tabs[(index + delta + tabs.count) % tabs.count], takingKeyboard: true)
+    }
+
+    /// Puts a tab of this pane before the tab that is at `slot` now.
+    func move(_ tab: SessionTab, to slot: Int) {
+        guard let from = tabs.firstIndex(where: { $0 === tab }) else { return }
+        var to = min(max(slot, 0), tabs.count)
+        if to > from { to -= 1 }
+        guard to != from else { return }
+        tabs.remove(at: from)
+        tabs.insert(tab, at: to)
+        tabsChanged()
+    }
+
+    /// Lets a tab go without touching its session: it is on its way to
+    /// another pane or window, or its session is over already. The tab
+    /// beside it is shown in its place. The keyboard goes there too when it
+    /// was in the session that went, or is nowhere because that is gone
+    /// already and this is the pane in focus; not when the user is typing
+    /// elsewhere in the window.
+    func release(_ tab: SessionTab) {
+        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        let content = tab.content
+        let hadKeyboard = keyboardIsInside(content.view) || (isFocused && window?.firstResponder === window)
+        tabs.remove(at: index)
+        content.view.removeFromSuperview()
+        content.onTitleChange = nil
+        content.onStateChange = nil
+        content.onFocus = nil
+        content.onSessionEnded = nil
+        if selectedTab === tab {
+            selectedTab = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)]
+            for other in tabs {
+                other.content.view.isHidden = other !== selectedTab
+            }
+            if hadKeyboard { focus() }
+        }
+        tabsChanged()
+        if tabs.isEmpty { onEmptied?() }
+    }
+
+    /// Ends a tab's session and takes the tab out.
+    func close(_ tab: SessionTab) {
+        guard holds(tab) else { return }
+        tab.content.terminate()
+        release(tab)
+    }
+
+    /// Ends every session of the pane and takes its tabs out, without a
+    /// word to anybody: the pane or its window is on its way out.
+    func closeAll() {
+        for tab in tabs {
+            let content = tab.content
+            content.onTitleChange = nil
+            content.onStateChange = nil
+            content.onFocus = nil
+            content.onSessionEnded = nil
+            content.terminate()
+            content.view.removeFromSuperview()
+        }
+        tabs = []
+        selectedTab = nil
+        tabsChanged()
+    }
+
+    private func tabsChanged() {
+        tabBar.update(items: tabs.map { SessionTabBar.Item(id: $0.id, title: $0.title, status: $0.status) },
+                      selected: selectedTab?.id)
+        let any = !tabs.isEmpty
+        tabBar.isHidden = !any
+        barHeight?.constant = any ? SessionTabBar.height : 0
+        placeholder.isHidden = any
+        onTabsChange?()
+    }
+
+    /// A name or a state changed that the strip shows.
+    func refreshTabs() {
+        tabsChanged()
     }
 
     func focus() {
@@ -247,6 +348,12 @@ final class PaneView: NSView, NSDraggingSource {
         } else {
             window?.makeFirstResponder(self)
         }
+    }
+
+    /// Whether a point of the window is over the pane's session, not its
+    /// strip of tabs.
+    func sessionContains(_ pointInWindow: NSPoint) -> Bool {
+        body.bounds.contains(body.convert(pointInWindow, from: nil))
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -261,57 +368,26 @@ final class PaneView: NSView, NSDraggingSource {
         super.mouseDown(with: event)
     }
 
-    private func refreshStatus() {
-        let live = content?.isLive ?? false
-        statusDot.layer?.backgroundColor = (live ? NSColor.systemGreen : NSColor.systemGray).cgColor
-    }
-
     private func updateBorder() {
         let color: NSColor = (isFocused && showsFocusRing)
             ? NSColor.controlAccentColor.withAlphaComponent(0.8)
             : NSColor.separatorColor.withAlphaComponent(0.6)
         layer?.borderColor = color.cgColor
-    }
-
-    // MARK: Dragging this pane
-
-    private func beginDrag(with event: NSEvent) {
-        guard content != nil else { return }
-        let item = NSPasteboardItem()
-        item.setString(id.uuidString, forType: .pane)
-        let dragItem = NSDraggingItem(pasteboardWriter: item)
-        let image = snapshot()
-        let scale = min(1, 280 / max(image.size.width, 1))
-        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
-        let point = convert(event.locationInWindow, from: nil)
-        dragItem.setDraggingFrame(NSRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height),
-                                  contents: image)
-        beginDraggingSession(with: [dragItem], event: event, source: self)
-    }
-
-    private func snapshot() -> NSImage {
-        let image = NSImage(size: bounds.size)
-        if let rep = bitmapImageRepForCachingDisplay(in: bounds) {
-            cacheDisplay(in: bounds, to: rep)
-            image.addRepresentation(rep)
-        }
-        return image
-    }
-
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        context == .withinApplication ? .move : []
+        // The strip says it too, and more visibly than a line a point wide.
+        tabBar.isActive = isFocused || !showsFocusRing
     }
 
     // MARK: Accepting drops
 
-    private func zone(for sender: NSDraggingInfo) -> DropZone {
-        let p = convert(sender.draggingLocation, from: nil)
+    /// The part of the pane the mouse is over: an edge inside a quarter of
+    /// the pane's size from it, the nearest when two apply, else the middle.
+    func zone(at pointInWindow: NSPoint) -> DropZone {
+        let p = convert(pointInWindow, from: nil)
         let b = bounds
         guard b.width > 0, b.height > 0 else { return .center }
         let fx = p.x / b.width
         let fy = p.y / b.height // 0 at the bottom; PaneView is not flipped
         let margin: CGFloat = 0.25
-        // Pick the edge the pointer is closest to when inside a margin band.
         let distances: [(DropZone, CGFloat)] = [(.left, fx), (.right, 1 - fx), (.bottom, fy), (.top, 1 - fy)]
         if let nearest = distances.min(by: { $0.1 < $1.1 }), nearest.1 < margin {
             return nearest.0
@@ -319,22 +395,19 @@ final class PaneView: NSView, NSDraggingSource {
         return .center
     }
 
-    private func payload(_ sender: NSDraggingInfo) -> (UUID?, Connection?) {
-        let pasteboard = sender.draggingPasteboard
-        if let text = pasteboard.pasteboardItems?.compactMap({ $0.string(forType: .pane) }).first, let uuid = UUID(uuidString: text) {
-            return (uuid, nil)
+    /// A point of the window that lies in that part of the pane: for the
+    /// checks, which have no mouse to put there.
+    func point(in zone: DropZone) -> NSPoint {
+        let b = bounds
+        let local: NSPoint
+        switch zone {
+        case .center: local = NSPoint(x: b.midX, y: b.midY)
+        case .left: local = NSPoint(x: b.minX + b.width * 0.1, y: b.midY)
+        case .right: local = NSPoint(x: b.maxX - b.width * 0.1, y: b.midY)
+        case .top: local = NSPoint(x: b.midX, y: b.maxY - b.height * 0.1)
+        case .bottom: local = NSPoint(x: b.midX, y: b.minY + b.height * 0.1)
         }
-        let nodeIDs = pasteboard.pasteboardItems?.compactMap { $0.string(forType: .sidebarNode) } ?? []
-        for nodeID in nodeIDs {
-            let prefixes = ["conn:", "all-conn:"]
-            for prefix in prefixes where nodeID.hasPrefix(prefix) {
-                let connectionID = String(nodeID.dropFirst(prefix.count))
-                if let connection = AppModel.shared.connections.first(where: { $0.id == connectionID }) {
-                    return (nil, connection)
-                }
-            }
-        }
-        return (nil, nil)
+        return convert(local, to: nil)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -342,18 +415,16 @@ final class PaneView: NSView, NSDraggingSource {
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let (paneID, connection) = payload(sender)
-        guard paneID != nil || connection != nil else {
-            dropOverlay.zone = nil
-            return []
+        let zone = zone(at: sender.draggingLocation)
+        let pasteboard = sender.draggingPasteboard
+        let taken: Bool
+        if let id = pasteboard.draggedSessionTab {
+            taken = canDropTab?(id, .zone(zone)) == true
+        } else {
+            taken = pasteboard.draggedConnection != nil
         }
-        let zone = zone(for: sender)
-        if paneID == id && zone == .center {
-            dropOverlay.zone = nil
-            return []
-        }
-        dropOverlay.zone = zone
-        return .move
+        dropOverlay.zone = taken ? zone : nil
+        return taken ? .move : []
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
@@ -365,109 +436,18 @@ final class PaneView: NSView, NSDraggingSource {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        defer { dropOverlay.zone = nil }
-        let zone = zone(for: sender)
-        let (paneID, connection) = payload(sender)
-        if let paneID {
-            guard paneID != id || zone != .center else { return false }
-            onDropPane?(paneID, zone)
+        dropOverlay.zone = nil
+        let zone = zone(at: sender.draggingLocation)
+        let pasteboard = sender.draggingPasteboard
+        if let id = pasteboard.draggedSessionTab {
+            guard canDropTab?(id, .zone(zone)) == true else { return false }
+            onDropTab?(id, .zone(zone))
             return true
         }
-        if let connection {
-            onDropConnection?(connection, zone)
+        if let connection = pasteboard.draggedConnection {
+            onDropConnection?(connection, .zone(zone))
             return true
         }
         return false
-    }
-
-    // MARK: Building
-
-    private func buildHeader() {
-        header.translatesAutoresizingMaskIntoConstraints = false
-        header.wantsLayer = true
-        header.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        header.isHidden = true
-        header.toolTip = "Drag to rearrange"
-        header.onBeginDrag = { [weak self] event in self?.beginDrag(with: event) }
-        header.onClick = { [weak self] in
-            guard let self, !self.isFocused else { return }
-            self.onFocusRequest?()
-        }
-        header.menuProvider = { [weak self] in
-            guard let self else { return nil }
-            if !self.isFocused { self.onFocusRequest?() }
-            return self.contextMenuProvider?()
-        }
-        addSubview(header)
-
-        statusDot.translatesAutoresizingMaskIntoConstraints = false
-        statusDot.wantsLayer = true
-        statusDot.layer?.cornerRadius = 4
-        statusDot.layer?.backgroundColor = NSColor.systemGray.cgColor
-
-        titleLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        titleLabel.textColor = .secondaryLabelColor
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let grip = NSImageView(image: NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Drag handle")!)
-        grip.contentTintColor = .tertiaryLabelColor
-        grip.translatesAutoresizingMaskIntoConstraints = false
-
-        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close pane")!,
-                             target: self, action: #selector(closeTapped))
-        close.isBordered = false
-        close.imageScaling = .scaleProportionallyDown
-        close.contentTintColor = .secondaryLabelColor
-        close.toolTip = "Close pane"
-        close.translatesAutoresizingMaskIntoConstraints = false
-
-        header.addSubview(statusDot)
-        header.addSubview(titleLabel)
-        header.addSubview(grip)
-        header.addSubview(close)
-
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 1),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
-            header.heightAnchor.constraint(equalToConstant: 24),
-
-            statusDot.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 8),
-            statusDot.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            statusDot.widthAnchor.constraint(equalToConstant: 8),
-            statusDot.heightAnchor.constraint(equalToConstant: 8),
-
-            titleLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 6),
-            titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: grip.leadingAnchor, constant: -6),
-
-            grip.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-            grip.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            grip.widthAnchor.constraint(equalToConstant: 14),
-            grip.heightAnchor.constraint(equalToConstant: 14),
-
-            close.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -6),
-            close.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            close.widthAnchor.constraint(equalToConstant: 18),
-            close.heightAnchor.constraint(equalToConstant: 18),
-        ])
-    }
-
-    private func buildPlaceholder() {
-        placeholder.alignment = .center
-        placeholder.textColor = .tertiaryLabelColor
-        placeholder.font = NSFont.systemFont(ofSize: 13)
-        placeholder.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(placeholder)
-        NSLayoutConstraint.activate([
-            placeholder.centerXAnchor.constraint(equalTo: centerXAnchor),
-            placeholder.centerYAnchor.constraint(equalTo: centerYAnchor),
-            placeholder.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
-        ])
-    }
-
-    @objc private func closeTapped() {
-        onCloseRequest?()
     }
 }

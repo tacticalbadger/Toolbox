@@ -27,7 +27,6 @@ enum MainMenu {
 
         // File
         let file = NSMenu(title: "File")
-        file.addItem(withTitle: "New Tab", action: #selector(WorkspaceWindowController.newTab(_:)), keyEquivalent: "t")
         let newWorkspace = file.addItem(withTitle: "New Workspace", action: #selector(AppDelegate.newWorkspace(_:)), keyEquivalent: "n")
         newWorkspace.keyEquivalentModifierMask = [.command, .option]
         let localTerminal = file.addItem(withTitle: "New Local Terminal",
@@ -43,9 +42,9 @@ enum MainMenu {
         file.addItem(.separator())
         file.addItem(withTitle: "Sync Providers", action: #selector(AppDelegate.syncProviders(_:)), keyEquivalent: "r")
         file.addItem(.separator())
-        file.addItem(withTitle: "Close Pane", action: #selector(WorkspaceWindowController.closePane(_:)), keyEquivalent: "w")
-        let closeTab = file.addItem(withTitle: "Close Tab", action: #selector(WorkspaceWindowController.closeTab(_:)), keyEquivalent: "w")
-        closeTab.keyEquivalentModifierMask = [.command, .option]
+        file.addItem(withTitle: "Close Tab", action: #selector(WorkspaceWindowController.closeTab(_:)), keyEquivalent: "w")
+        let closePane = file.addItem(withTitle: "Close Pane", action: #selector(WorkspaceWindowController.closePane(_:)), keyEquivalent: "w")
+        closePane.keyEquivalentModifierMask = [.command, .option]
         let closeWorkspace = file.addItem(withTitle: "Close Workspace", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         closeWorkspace.keyEquivalentModifierMask = [.command, .shift]
         main.addItem(submenu: file)
@@ -104,24 +103,24 @@ enum MainMenu {
         let splitDown = pane.addItem(withTitle: "Split Down", action: #selector(WorkspaceWindowController.splitDown(_:)), keyEquivalent: "d")
         splitDown.keyEquivalentModifierMask = [.command, .shift]
         pane.addItem(.separator())
+        // What dragging the tab onto that edge of its pane does: the tab
+        // that is showing gets a pane of its own there.
+        let moveRight = pane.addItem(withTitle: "Move Tab to New Pane on the Right", action: #selector(WorkspaceWindowController.moveTabToNewPane(_:)), keyEquivalent: "m")
+        moveRight.keyEquivalentModifierMask = [.command, .shift]
+        moveRight.tag = 0
+        let moveDown = pane.addItem(withTitle: "Move Tab to New Pane Below", action: #selector(WorkspaceWindowController.moveTabToNewPane(_:)), keyEquivalent: "")
+        moveDown.tag = 1
+        pane.addItem(.separator())
         pane.addItem(withTitle: "Focus Next Pane", action: #selector(WorkspaceWindowController.focusNextPane(_:)), keyEquivalent: "]")
         pane.addItem(withTitle: "Focus Previous Pane", action: #selector(WorkspaceWindowController.focusPreviousPane(_:)), keyEquivalent: "[")
         pane.addItem(.separator())
-        let reconnect = pane.addItem(withTitle: "Reconnect", action: #selector(WorkspaceWindowController.reconnectPane(_:)), keyEquivalent: "r")
+        let reconnect = pane.addItem(withTitle: "Reconnect", action: #selector(WorkspaceWindowController.reconnectTab(_:)), keyEquivalent: "r")
         reconnect.keyEquivalentModifierMask = [.command, .control]
-        pane.addItem(.separator())
-        let moveNew = pane.addItem(withTitle: "Move Pane to New Tab", action: #selector(WorkspaceWindowController.movePaneToNewTab(_:)), keyEquivalent: "m")
-        moveNew.keyEquivalentModifierMask = [.command, .shift]
-        let moveTo = NSMenuItem(title: "Move Pane to Tab", action: nil, keyEquivalent: "")
-        let moveToMenu = NSMenu(title: "Move Pane to Tab")
-        moveToMenu.delegate = NSApp.delegate as? NSMenuDelegate
-        moveTo.submenu = moveToMenu
-        pane.addItem(moveTo)
         main.addItem(submenu: pane)
 
-        // Window. The tabs are a workspace's own (the system's window tabs
+        // Window. The tabs are the panes' own (the system's window tabs
         // are not used), so the items for them are too, with the shortcuts
-        // the system's have.
+        // the system's have. They act on the pane that has the focus.
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")

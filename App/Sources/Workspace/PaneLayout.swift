@@ -54,8 +54,9 @@ indirect enum PaneTree: Equatable {
 
     /// Returns a tree with `newLeaf` placed on `side` of `target`. When the
     /// target already sits in a split along that axis the new leaf becomes a
-    /// sibling and takes half of the target's space; otherwise the target is
-    /// replaced by a two-way split.
+    /// sibling (an equal share for everyone if the shares were equal, else
+    /// half of the target's space); otherwise the target is replaced by a
+    /// two-way split.
     func inserting(_ newLeaf: UUID, relativeTo target: UUID, side: Side) -> PaneTree {
         switch self {
         case .leaf(let id):
@@ -67,11 +68,21 @@ indirect enum PaneTree: Equatable {
                let index = children.firstIndex(where: { if case .leaf(let id) = $0 { return id == target }; return false }) {
                 var kids = children
                 var fractions = ratios
-                let share = fractions[index] / 2
-                fractions[index] = share
                 let at = side.before ? index : index + 1
                 kids.insert(.leaf(newLeaf), at: at)
-                fractions.insert(share, at: at)
+                // Panes that share the space evenly go on doing so with
+                // one more: three side by side are thirds, not a half and
+                // two quarters. Where the user has dragged a divider, the
+                // sizes are theirs, and the new pane takes half of the one
+                // it was put beside.
+                let even = (fractions.max() ?? 0) - (fractions.min() ?? 0) < 0.02
+                if even {
+                    fractions = Array(repeating: 1 / CGFloat(kids.count), count: kids.count)
+                } else {
+                    let share = fractions[index] / 2
+                    fractions[index] = share
+                    fractions.insert(share, at: at)
+                }
                 return .split(axis, kids, fractions)
             }
             return .split(axis, children.map { $0.inserting(newLeaf, relativeTo: target, side: side) }, ratios)

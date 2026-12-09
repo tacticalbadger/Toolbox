@@ -19,46 +19,54 @@ enum Snapshot {
             report.append(line)
         }
         // Every workspace window with what it shows around its sessions,
-        // then every tab of it with what is in the tab, whichever one is
-        // showing. For a terminal that includes the last lines on its
-        // screen, which is how a run without a screenshot can tell that
-        // the shell answered; like the pictures below, not something to
-        // produce from the owner's own sessions.
+        // then every pane of it, then every tab of the pane with its
+        // session, showing or not. For a terminal that includes the last
+        // lines on its screen, which is how a run without a screenshot can
+        // tell that the shell answered; like the pictures below, not
+        // something to produce from the owner's own sessions.
         let workspaces = (NSApp.delegate as? AppDelegate)?.workspaces ?? []
         for (index, workspace) in workspaces.enumerated() {
             let window = workspace.window
-            let showing = workspace.tabs.firstIndex { $0 === workspace.selectedTab }.map { $0 + 1 } ?? 0
-            let keyboard = (window?.firstResponder as? NSView).map { view in
-                view.isDescendant(of: workspace.paneVC.view) ? "the tab showing"
-                    : workspace.tabs.contains { view.isDescendant(of: $0.paneVC.view) } ? "A TAB NOT SHOWING"
-                    : view.isDescendant(of: workspace.sidebar.view) ? "sidebar" : "elsewhere"
-            } ?? "nowhere"
-            note("workspace-\(index + 1) title=\(window?.title ?? "") tabs=\(workspace.tabs.count) showing=\(showing) "
-                + "onScreen=\(window?.occlusionState.contains(.visible) == true) "
+            let panes = workspace.paneVC.panesInOrder
+            let focused = panes.firstIndex { $0 === workspace.paneVC.focusedPane }.map { $0 + 1 } ?? 0
+            var keyboard = "nowhere"
+            if let view = window?.firstResponder as? NSView {
+                keyboard = view.isDescendant(of: workspace.sidebar.view) ? "sidebar" : "elsewhere"
+                for (number, pane) in panes.enumerated() where view.isDescendant(of: pane) {
+                    let holder = pane.tabs.first { view.isDescendant(of: $0.content.view) }
+                    keyboard = holder.map { $0 === pane.selectedTab ? "pane-\(number + 1), the tab showing" : "A TAB NOT SHOWING (\($0.title))" }
+                        ?? "pane-\(number + 1), no session"
+                }
+            }
+            note("workspace-\(index + 1) title=\(window?.title ?? "") panes=\(panes.count) tabs=\(workspace.paneVC.tabs.count) "
+                + "focus=pane-\(focused) onScreen=\(window?.occlusionState.contains(.visible) == true) "
                 + "\(workspace.chromeDescription) "
                 + "filter=\(workspace.sidebar.filterText) search=\(workspace.searchText) keyboard=\(keyboard)")
-            for (number, tab) in workspace.tabs.enumerated() {
-                let contents = tab.paneVC.contents
-                let sessions = contents.map {
-                    "\(type(of: $0)):\($0.tabTitle)\($0.isLive ? "" : " (not live)")\($0.awaitsReconnect ? " (to reconnect)" : "")"
-                }
-                note("  tab-\(number + 1) title=\(tab.title) dot=\(tab.status) panes=\(tab.paneVC.paneCount) "
-                    + "sessions=[\(sessions.joined(separator: " | "))] "
-                    + "showing=\(tab === workspace.selectedTab) hidden=\(tab.paneVC.view.isHidden)")
-                for case let files as SftpPaneView in contents {
-                    note("    files connected=\(files.model.isConnected) folder=\(files.model.path) status=\(files.model.status ?? "")")
-                }
-                for case let terminal as TerminalSessionView in contents {
-                    note("    ssh \(terminal.tabTitle)")
-                    let lines = terminal.screenText.split(separator: "\n", omittingEmptySubsequences: true)
+            for (number, pane) in panes.enumerated() {
+                let showing = pane.tabs.firstIndex { $0 === pane.selectedTab }.map { $0 + 1 } ?? 0
+                note("  pane-\(number + 1) \(Int(pane.frame.width))x\(Int(pane.frame.height)) tabs=\(pane.tabs.count) showing=\(showing) "
+                    + "strip=\(!pane.tabBar.isHidden)")
+                for (position, tab) in pane.tabs.enumerated() {
+                    let content = tab.content
+                    note("    tab-\(position + 1) title=\(tab.title) dot=\(tab.status) "
+                        + "session=\(type(of: content)):\(content.tabTitle)\(content.isLive ? "" : " (not live)")"
+                        + "\(content.awaitsReconnect ? " (to reconnect)" : "") "
+                        + "showing=\(tab === pane.selectedTab) hidden=\(content.view.isHidden)")
+                    if let files = content as? SftpPaneView {
+                        note("      files connected=\(files.model.isConnected) folder=\(files.model.path) status=\(files.model.status ?? "")")
+                    }
+                    var screen: String?
+                    if let terminal = content as? TerminalSessionView {
+                        note("      ssh \(terminal.tabTitle)")
+                        screen = terminal.screenText
+                    }
+                    if let terminal = content as? LocalTerminalView {
+                        note("      terminal \(terminal.snapshotDescription)")
+                        screen = terminal.screenText
+                    }
+                    let lines = (screen ?? "").split(separator: "\n", omittingEmptySubsequences: true)
                         .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                    for line in lines.suffix(12) { note("    | \(line)") }
-                }
-                for case let terminal as LocalTerminalView in contents {
-                    note("    terminal \(terminal.snapshotDescription)")
-                    let lines = terminal.screenText.split(separator: "\n", omittingEmptySubsequences: true)
-                        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                    for line in lines.suffix(12) { note("    | \(line)") }
+                    for line in lines.suffix(12) { note("      | \(line)") }
                 }
             }
         }

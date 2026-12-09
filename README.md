@@ -233,22 +233,36 @@ to Unlock Vault.
 
 ## What works
 
-- A workspace window with the connections in a sidebar and a tab for every
-  session beside it, split panes, SSH terminals (SwiftTerm on
-  Metal) with themes and text-size shortcuts. Arrange panes by dragging:
-  grab a pane's header and drop it on another pane's edge to split there or
-  on its middle to swap; drag a connection from the sidebar onto a pane the
-  same way to open it in place. Divider positions are kept when panes come
-  and go. Sessions follow their pane: terminals reflow and RDP desktops are
-  renegotiated at the new pixel size. A session that you end (RDP
-  sign-out, shell logout) closes its pane by itself. Any other end leaves
-  the pane where it is, with the reason in it: a connection that failed or
-  was lost, and a remote desktop that its host ended (a time limit, another
-  connection taking the session over, an administrator).
-- Reconnect: right-click the strip above a session, or its tab, and choose
-  Reconnect, or Pane ▸ Reconnect (⌃⌘R). Once a session is over, a right-click anywhere in
-  its pane brings up the same menu, and the pane says so. The session is
-  connected again where it is, in the same tab or pane, by the connection
+- A workspace window with the connections in a sidebar and the sessions
+  beside it, every session a tab: SSH terminals (SwiftTerm on Metal) with
+  themes and text-size shortcuts, remote desktops, file browsers and
+  terminals on this Mac. The tab is all there is above a session, and the
+  one handle it has. A session that you end (RDP sign-out, shell logout)
+  closes its tab by itself. Any other end leaves the tab where it is, with
+  the reason in the session: a connection that failed or was lost, and a
+  remote desktop that its host ended (a time limit, another connection
+  taking the session over, an administrator).
+- Sessions side by side, for a wide screen: drag a tab onto the left,
+  right, top or bottom of what is showing and the window splits there,
+  with that session in the new pane. Every pane has tabs of its own, so
+  three panes across a 32:9 screen can each hold several sessions. Drag a
+  tab onto another pane's tabs or its middle to move it there, and along
+  its own strip to put it elsewhere. A connection dragged out of the
+  sidebar lands the same way: on an edge in a new pane, anywhere else as a
+  tab of that pane. The part of the pane a drop would take is shown while
+  you drag. A pane whose last tab is closed or dragged away closes, and
+  the others take its room; panes that share the room evenly go on doing
+  so when one is added (three across are thirds), and a divider you have
+  dragged keeps its place. Without the mouse: Pane ▸ Move Tab to New Pane
+  on the Right (⌘⇧M) and Below, also in a tab's menu, and Split Right
+  (⌘D) and Split Down (⌘⇧D), which make an empty pane for the next
+  session or a dragged tab. Sessions follow their pane: terminals reflow
+  and RDP desktops are renegotiated at the new pixel size. On a laptop
+  none of this is in the way: one pane, a row of tabs.
+- Reconnect: right-click a session's tab and choose Reconnect, or
+  Pane ▸ Reconnect (⌃⌘R). Once a session is over, a right-click anywhere in
+  it brings up the same menu, and the session says so. It is
+  connected again where it is, in the same tab, by the connection
   as it is saved now and with credentials found again as on a first
   connect. It also works on a session that is running: a remote desktop
   whose host has locked is back at the desktop without the password typed
@@ -256,42 +270,34 @@ to Unlock Vault.
   what was on screen and its scrollback (a running shell is ended, after a
   question); a file browser comes back in the folder it was showing. Not
   for terminals on this Mac.
-- Every new session opens as a tab of the workspace it was asked for in:
-  SSH, remote desktop, VNC, file transfer and local terminals alike. The
-  tabs are in a strip above the sessions, beside the sidebar, which stays
-  as it is whichever tab is showing. A new tab goes to the end of the strip
-  and is named after its session; the first session uses the blank tab that
-  is already there. The dot on a tab is green while its sessions run and
-  orange when one is over and waits to be reconnected, which is how a
-  session that dropped in a tab you were not looking at shows. Click a tab
-  to show it, or use Window ▸ Show Next Tab and Show Previous Tab (⌃Tab,
-  ⌃⇧Tab); with more tabs than fit, the strip scrolls and a button at its
-  end lists them all. Close a tab with its × or File ▸ Close Tab (⌥⌘W),
-  after a question when that interrupts something. A tab whose last
-  session is closed, ends or is moved away closes too, down to one blank
-  tab. "+" or ⌘T adds a blank tab. Double-click a tab (or press ⌘⇧R) to
-  give it a name of your own; an empty name goes back to the automatic
-  one. Drag a tab along the strip to put it elsewhere.
-- Side by side is up to you: split a pane (⌘D, ⌘⇧D) and open a connection
-  into the empty half, drop a connection from the sidebar on a pane's edge,
-  or send a pane to another tab from its header's context menu or the Pane
-  menu (Move Pane to Tab; ⌘⇧M gives a pane of a shared tab a tab of its
-  own). The session keeps running through the move, and a tab with several
-  sessions is named after them ("web01, db02 + 1").
+- A new session opens as a tab of the pane that has the focus, at the end
+  of its strip, named after the session. Which pane that is shows in its
+  strip: the tab showing there is underlined. The sidebar stays as it is
+  whichever tab is showing. The dot on a tab is green while its session
+  runs and orange when it is over and waits to be reconnected, which is
+  how a session that dropped behind another tab shows. Click a tab to show
+  it, or use Window ▸ Show Next Tab and Show Previous Tab (⌃Tab, ⌃⇧Tab)
+  for the tabs of the pane in focus and ⌘] and ⌘[ to go from pane to
+  pane; with more tabs than fit, the strip scrolls and a button at its end
+  lists them all. Close a tab with its × or ⌘W, after a question when that
+  interrupts something; File ▸ Close Pane (⌥⌘W) closes a pane with all its
+  tabs. Double-click a tab (or press ⌘⇧R) to give it a name of your own;
+  an empty name goes back to the automatic one.
 - A second workspace is yours to ask for: File ▸ New Workspace (⌥⌘N) opens
-  another window with a sidebar and tabs of its own. A tab moves from one
-  workspace to another when it is dragged onto the other's strip or
-  sessions, or with Move Tab to Workspace in the tab's menu.
-- A tab dragged out of the strip (or sent out with Move Tab to New Window,
-  in the tab's menu and the Window menu) is a window of its sessions only:
-  the title bar with its three buttons, and the sessions. No sidebar, no
-  toolbar, no tabs. The window it came from keeps everything. Window ▸
-  Move Window Back to Tabs (also in the menu of the strip above the
-  session) makes it the last tab of the workspace window in front again,
-  and View ▸ Toggle Sidebar (⌃⌘S) gives it sidebar, toolbar and tabs where
-  it is, as does a second tab dropped on it. A session opened while such a
+  another window with a sidebar and panes of its own. A tab moves from one
+  workspace to another when it is dragged onto a pane or a strip of the
+  other, or with Move to Workspace in the tab's menu.
+- A tab dragged out of the window altogether (or sent out with Move Tab to
+  New Window, in the tab's menu and the Window menu) is a window of that
+  session only: the title bar with its three buttons, the tab, and the
+  session. No sidebar, no toolbar. The window it came from keeps
+  everything. Drag the tab back onto a workspace, or use Window ▸ Move
+  Window Back to Tabs (also in the tab's menu), and it is a tab there
+  again; View ▸ Toggle Sidebar (⌃⌘S) gives it sidebar and toolbar where it
+  is, as does a second tab dropped on it. A session opened while such a
   window is in front goes to the workspace window, not into this one, and
-  the window closes when its last session does.
+  the window closes when its session does. A tab let go anywhere inside a
+  workspace window never becomes a window by accident.
 - Local terminals: File ▸ New Local Terminal (⌘⇧T) or the toolbar button
   opens your login shell on this Mac, on the terminal engine, themes and
   text size of the SSH panes, with 10,000 lines of scrollback. The tab
@@ -437,7 +443,10 @@ Launch overrides for a throwaway setup: `TOOLBOX_STORE_PATH`,
 connection on start, `--files <id>` to open its SFTP browser and `--local-terminal` to open a terminal
 on this Mac (all three may repeat, each opening another tab), `--demo-type <text>` to type a line into the
 first local terminal (`--demo-type-after <secs>` says when; only in a run against a store named in the
-environment), `--demo-merge` to bring every tab's sessions into the first one as panes,
+environment),
+`--demo-drop <tab number or connection id> <pane> <left|right|top|bottom|center|strip>` to let a tab or a sidebar
+connection go on that part of a pane as a drag does (may repeat), `--demo-drag-out <n>` to let a tab go outside every
+window,
 `--demo-select-tab <n>` to show that tab for three seconds and then the last one again (`--demo-select-tab-stay`
 to leave it showing), `--demo-next-tab` to do Show Next Tab, `--demo-control-tab` to press ⌃Tab twice and ⌃⇧Tab
 once as the keyboard would (the app has to be frontmost), `--demo-close-tab <n>` to close that tab,
@@ -449,9 +458,8 @@ go on and open what was found),
 nowhere otherwise), `--demo-update` to look right away and `--demo-update-window` to do what Check for Updates… does,
 `--demo-filter-paste <id>` to press ⌘V in the sidebar's filter before and after that connection is opened,
 and in the toolbar's search field, and log where it went (the app has to be frontmost; the clipboard is put back),
-`--expand-all` to expand the whole sidebar tree, `--demo-move` to move the
-focused pane into a new tab five seconds after launch, `--demo-close` to close the focused pane after launch,
-`--demo-split` to split it (which resizes what is in it),
+`--expand-all` to expand the whole sidebar tree, `--demo-split` to do Split Right two seconds after launch,
+`--demo-close` to close the pane in focus with all its tabs,
 `--demo-provider-rename <id> <name>` and `--demo-folder-rename <path> <new path>` to rename a provider or a
 folder after launch and log the outcome,
 `--edit-connection <id|new>` and
@@ -465,7 +473,7 @@ when the app cannot be frontmost (clipboard checks on a locked screen; never for
 `--demo-rdp-keys` to press ⌘ shortcuts in a remote desktop (the test server's log names every key it sees),
 `--demo-reconnect <secs>` to log what a right-click in every pane comes to and then reconnect every session,
 `--demo-files-open <name>` to open that folder in the first file browser,
-`--demo-detach-tab <n>` to take that tab out of the strip as dragging it out does, `--demo-terminal-from <n>` to open a
+`--demo-detach-tab <n>` to make that tab a window of its own as Move Tab to New Window does, `--demo-terminal-from <n>` to open a
 local terminal from that workspace window, `--demo-toggle-sidebar <n>` to ask for its sidebar, `--demo-rejoin-tabs <n>`
 to send it back to the tabs, `--demo-menus` to log the menu bar,
 `--edit-credential <id|new>` to open that sheet at launch, `--demo-secrets <connection|credential|provider>` to

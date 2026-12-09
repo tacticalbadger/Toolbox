@@ -1,8 +1,8 @@
 import AppKit
 
 /// Testing aid behind `--demo-reconnect <secs>`: reconnecting, without a
-/// mouse. That many seconds after launch it goes through every pane of
-/// every tab of every workspace and logs one `reconnect:` line for each: whether its
+/// mouse. That many seconds after launch it goes through every tab of every
+/// pane of every workspace and logs one `reconnect:` line for each: whether its
 /// session is running, over or on its way up; what a right-click in the
 /// middle of the pane comes to (the pane's menu with its items, or the
 /// session's own business); and the items of the menu behind the strip
@@ -17,35 +17,34 @@ enum ReconnectCheck {
     static func run() {
         let workspaces = (NSApp.delegate as? AppDelegate)?.workspaces ?? []
         for workspace in workspaces {
-            // A right-click lands in the tab that is showing, so each tab
-            // is shown in turn; the one that was showing is put back.
-            let showing = workspace.selectedTab
-            for tab in workspace.tabs {
-                workspace.select(tab, takingKeyboard: false)
-                for pane in tab.paneVC.panesInOrder {
-                    guard let content = pane.content else { continue }
+            let layout = workspace.paneVC
+            for pane in layout.panesInOrder {
+                // A right-click lands in the session that is showing, so
+                // each tab of the pane is shown in turn; the one that was
+                // showing is put back.
+                let showing = pane.selectedTab
+                for tab in pane.tabs {
+                    pane.select(tab)
+                    layout.setFocus(pane.id, makeFirstResponder: false)
+                    let content = tab.content
                     let state = content.isLive ? "running" : (content.awaitsReconnect ? "over" : "not to be reconnected now")
-                    let taken = rightClick(in: pane).flatMap { tab.paneVC.clicked($0) }
-                    let body = taken.map { "the pane's menu \(titles($0.1))" } ?? "left to the session"
-                    let header = tab.paneVC.contextMenuProvider?(pane).map(titles) ?? "none"
-                    // What the tabs that are not showing make of the same
-                    // click: nothing, or it is theirs by mistake.
-                    let others = workspace.tabs.filter { $0 !== tab }
-                        .filter { other in rightClick(in: pane).flatMap { other.paneVC.clicked($0) } != nil }
+                    let taken = rightClick(in: pane).flatMap { layout.clicked($0) }
+                    let body = taken.map { "the tab's menu \(titles($0.1))" } ?? "left to the session"
+                    let menu = layout.tabMenuProvider?(pane, tab).map(titles) ?? "none"
                     NSLog("%@", "reconnect: \(content.tabTitle): \(state); a right-click in it: \(body); "
-                        + "the strip's menu: \(header)"
-                        + (others.isEmpty ? "" : "; TAKEN BY \(others.count) TAB(S) NOT SHOWING"))
-                    if content.canReconnect { workspace.reconnect(pane, asking: false) }
+                        + "the tab's menu: \(menu)")
+                    if content.canReconnect { workspace.reconnect(content, asking: false) }
                 }
+                if let showing { pane.select(showing) }
             }
-            workspace.select(showing, takingKeyboard: false)
         }
     }
 
-    /// A right-click in the middle of the pane, as the mouse would make it.
+    /// A right-click in the middle of the pane's session, as the mouse
+    /// would make it.
     private static func rightClick(in pane: PaneView) -> NSEvent? {
         guard let window = pane.window else { return nil }
-        let middle = pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
+        let middle = pane.point(in: .center)
         return NSEvent.mouseEvent(with: .rightMouseDown, location: middle, modifierFlags: [],
                                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                   context: nil, eventNumber: 0, clickCount: 1, pressure: 1)

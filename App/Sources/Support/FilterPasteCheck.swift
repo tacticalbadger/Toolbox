@@ -57,14 +57,15 @@ enum FilterPasteCheck {
                 view.scrollOrigin.y = 120
                 workspace.sidebar.adopt(view)
                 let from = workspace.sidebar.viewState
-                let windows = (NSApp.delegate as? AppDelegate)?.workspaces.count ?? 0, tabs = workspace.tabs.count
+                let windows = (NSApp.delegate as? AppDelegate)?.workspaces.count ?? 0, tabs = workspace.paneVC.tabs.count
                 // A local terminal: a second connection to the same test
                 // server would end the first one.
                 workspace.openLocalTerminal()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     let to = workspace.sidebar.viewState
                     NSLog("filter-paste: second session: workspaces \(windows) -> \((NSApp.delegate as? AppDelegate)?.workspaces.count ?? 0), "
-                        + "tabs \(tabs) -> \(workspace.tabs.count), showing \(workspace.selectedTab.title); sidebar: "
+                        + "tabs \(tabs) -> \(workspace.paneVC.tabs.count), panes \(workspace.paneVC.paneCount), "
+                        + "showing \(workspace.paneVC.focusedPane.selectedTab?.title ?? "-"); sidebar: "
                         + "filter kept=\(to.filter == from.filter) (\"\(to.filter)\", search \"\(workspace.searchText)\") "
                         + "open folders=\(to.expanded == from.expanded) (\(from.expanded.count) -> \(to.expanded.count)) "
                         + "selection=\(to.selected == from.selected) (\(to.selected.count)) "

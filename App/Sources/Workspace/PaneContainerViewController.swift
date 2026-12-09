@@ -63,23 +63,33 @@ final class PaneSplitView: NSSplitView {
     }
 }
 
-/// Owns the pane tree of one tab of a workspace and the views that render
-/// it.
+/// Owns a workspace's layout: the tree of panes and the views that render
+/// it. Every pane has tabs of its own (see `PaneView`); this is where a
+/// tab that is dropped somewhere gets to where it was dropped.
 final class PaneContainerViewController: NSViewController {
     private(set) var tree: PaneTree
     private var panes: [UUID: PaneView] = [:]
     private(set) var focusedID: UUID
     var onLayoutChange: (() -> Void)?
-    /// Opens a connection in a pane chosen by a drop.
+    /// Opens a connection as a tab of a pane chosen by a drop.
     var onOpenConnection: ((Connection, PaneView) -> Void)?
-    /// Builds the header context menu for a pane.
-    var contextMenuProvider: ((PaneView) -> NSMenu?)?
-    /// A session came, went, changed its title, or started or stopped
-    /// running.
+    /// Builds the menu of a tab: what a right-click on it brings up, and
+    /// one anywhere in its session once that is over.
+    var tabMenuProvider: ((PaneView, SessionTab) -> NSMenu?)?
+    /// A tab's × was pressed.
+    var onCloseTabRequest: ((PaneView, SessionTab) -> Void)?
+    var onRenameTabRequest: ((SessionTab) -> Void)?
+    /// A tab was dragged out of every workspace window.
+    var onDetachTab: ((UUID, NSPoint) -> Void)?
+    /// A tab came, went, was shown or moved, or a session changed its
+    /// title or started or stopped running.
     var onContentChange: (() -> Void)?
-    /// The tab's last pane was closed or moved away: nothing is left in
-    /// it.
+    /// The last tab of the workspace's only pane was closed or moved away:
+    /// nothing is left in it.
     var onEmptied: (() -> Void)?
+    /// Finds a tab wherever it is, in this workspace or another: a tab can
+    /// be dragged from one window into another.
+    var tabFinder: ((UUID) -> (PaneContainerViewController, PaneView, SessionTab)?)?
     private var clickMonitor: Any?
 
     init() {
@@ -106,9 +116,9 @@ final class PaneContainerViewController: NSViewController {
         // in step without subclassing it.
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self else { return event }
-            // A right-click in a pane whose session is over is for the
-            // pane's menu, wherever in the pane it lands: nothing is left
-            // in there for it to mean.
+            // A right-click in a session that is over is for its tab's
+            // menu, wherever in the session it lands: nothing is left in
+            // there for it to mean.
             guard let (pane, menu) = self.clicked(event) else { return event }
             // Once this click is done with: the menu runs a loop of its own.
             DispatchQueue.main.async {
@@ -124,10 +134,8 @@ final class PaneContainerViewController: NSViewController {
         }
     }
 
-    /// Whether this layout is the one its window shows. A workspace keeps
-    /// the layouts of all its tabs in one window, one over the other, and
-    /// only the showing one has anything to do with the mouse and the
-    /// keyboard.
+    /// Whether this layout is in a window and showing there: only then has
+    /// it anything to do with the mouse and the keyboard.
     var isShowing: Bool {
         isViewLoaded && view.window != nil && !view.isHiddenOrHasHiddenAncestor
     }
@@ -143,18 +151,18 @@ final class PaneContainerViewController: NSViewController {
         }
     }
 
-    /// Takes note of a click, and for a right-click in a pane whose session
-    /// is over and can be connected again returns that pane and the menu to
-    /// show for it in place of passing the click on. The pane is the
-    /// focused one by then, which is the one the menu's items act on.
+    /// Takes note of a click, and for a right-click in a session that is
+    /// over and can be connected again returns its pane and the menu to
+    /// show in place of passing the click on. The pane is the focused one
+    /// by then. A right-click on the strip of tabs is the strip's own.
     func clicked(_ event: NSEvent) -> (PaneView, NSMenu)? {
         noteClick(event)
         guard isShowing, event.type == .rightMouseDown, let window = view.window, event.window === window,
               window.attachedSheet == nil else { return nil }
         let pane = focusedPane
-        guard pane.content?.awaitsReconnect == true,
-              pane.bounds.contains(pane.convert(event.locationInWindow, from: nil)),
-              let menu = contextMenuProvider?(pane) else { return nil }
+        guard let tab = pane.selectedTab, tab.content.awaitsReconnect,
+              pane.sessionContains(event.locationInWindow),
+              let menu = tabMenuProvider?(pane, tab) else { return nil }
         return (pane, menu)
     }
 
@@ -169,19 +177,29 @@ final class PaneContainerViewController: NSViewController {
         return panes[fallback]!
     }
 
+    /// The panes, in the order of the layout.
+    var panesInOrder: [PaneView] {
+        tree.leaves.compactMap { panes[$0] }
+    }
+
+    /// Every tab of every pane, in the order of the layout.
+    var tabs: [SessionTab] {
+        panesInOrder.flatMap(\.tabs)
+    }
+
+    /// Every session of every pane, showing or not.
+    var contents: [PaneContent] {
+        tabs.map(\.content)
+    }
+
     var liveSessionCount: Int {
-        panes.values.filter { $0.content?.isLive == true }.count
+        contents.filter { $0.isLive }.count
     }
 
     /// Sessions that closing the workspace would interrupt (an idle local
     /// shell is live, but nothing is lost by closing it).
     var sessionsToWarnAbout: Int {
-        closeWarnings.count
-    }
-
-    /// What closing every pane would interrupt, a sentence per session.
-    var closeWarnings: [String] {
-        panesInOrder.compactMap { $0.content?.closeWarning }
+        contents.filter { $0.closeWarning != nil }.count
     }
 
     /// Whether a pane is one of this layout's.
@@ -189,27 +207,9 @@ final class PaneContainerViewController: NSViewController {
         panes[pane.id] === pane
     }
 
-    /// The sessions, in the order of the layout.
-    var contents: [PaneContent] {
-        tree.leaves.compactMap { panes[$0]?.content }
-    }
-
-    /// The panes, in the order of the layout.
-    var panesInOrder: [PaneView] {
-        tree.leaves.compactMap { panes[$0] }
-    }
-
-    /// A pane with nothing in it, the focused one first.
-    var emptyPane: PaneView? {
-        if focusedPane.content == nil { return focusedPane }
-        return tree.leaves.compactMap { panes[$0] }.first { $0.content == nil }
-    }
-
-    /// The pane a session moved here from another tab goes in: an
-    /// empty one, otherwise a fresh pane split to the right of the focused
-    /// one.
-    func paneForAdoptedSession() -> PaneView {
-        emptyPane ?? insertPane(relativeTo: focusedID, side: .right)
+    /// The pane a tab is in.
+    func pane(holding tab: SessionTab) -> PaneView? {
+        panesInOrder.first { $0.holds(tab) }
     }
 
     @discardableResult
@@ -240,14 +240,28 @@ final class PaneContainerViewController: NSViewController {
         return responder.isDescendant(of: view)
     }
 
-    /// Closes a pane's session. The last remaining pane is emptied, not
-    /// removed, and the workspace is told that nothing is left in it.
+    /// Closes a pane with every session in it. The last remaining pane is
+    /// emptied, not removed, and the workspace is told that nothing is
+    /// left in it.
     func closePane(_ id: UUID) {
         guard let pane = panes[id] else { return }
-        let hadSession = pane.content != nil
+        let hadSessions = !pane.tabs.isEmpty
         let takingKeyboard = keyboardIsOurs
-        pane.setContent(nil)
-        if !remove(pane, takingKeyboard: takingKeyboard), hadSession { onEmptied?() }
+        pane.closeAll()
+        if !remove(pane, takingKeyboard: takingKeyboard), hadSessions { onEmptied?() }
+    }
+
+    /// A pane's last tab was closed or moved away. A pane with nothing in
+    /// it has no reason to stay beside others; the only pane does, as the
+    /// place the next session goes. (An empty pane the user split off is
+    /// another matter: it never had a tab to lose.)
+    private func paneEmptied(_ pane: PaneView) {
+        // Not from inside the click or the drop that emptied it, and only
+        // if it is still empty by then.
+        DispatchQueue.main.async { [weak self, weak pane] in
+            guard let self, let pane, self.owns(pane), pane.tabs.isEmpty else { return }
+            if !self.remove(pane, takingKeyboard: self.keyboardIsOurs) { self.onEmptied?() }
+        }
     }
 
     /// Takes a pane out of the layout, unless it is the only one. Returns
@@ -289,49 +303,78 @@ final class PaneContainerViewController: NSViewController {
         for (paneID, view) in panes {
             view.isFocused = paneID == id
         }
-        // A layout that is not showing does not take the keyboard away
-        // from the one that is; its pane gets it when its tab is shown.
         if makeFirstResponder, isShowing {
             pane.focus()
         }
         onLayoutChange?()
     }
 
+    /// Ends every session of every pane: the window is closing.
     func terminateAll() {
-        panes.values.forEach { $0.setContent(nil) }
+        panes.values.forEach { $0.closeAll() }
     }
 
     // MARK: Drops
 
-    /// A pane dragged onto another: swap on the centre, or move it to that
-    /// edge. The pane keeps its view and session throughout.
-    private func dropPane(_ sourceID: UUID, onto targetID: UUID, zone: DropZone) {
-        guard sourceID != targetID, let source = panes[sourceID], let target = panes[targetID] else { return }
-        guard let side = zone.side else {
-            let a = source.takeContent()
-            let b = target.takeContent()
-            source.setContent(b)
-            target.setContent(a)
-            setFocus(targetID, makeFirstResponder: true)
-            return
+    private func locate(_ id: UUID) -> (PaneContainerViewController, PaneView, SessionTab)? {
+        for pane in panesInOrder {
+            if let tab = pane.tab(id) { return (self, pane, tab) }
         }
-        guard let without = tree.removing(sourceID) else { return }
-        tree = without.inserting(sourceID, relativeTo: targetID, side: side)
-        rebuild()
-        setFocus(sourceID, makeFirstResponder: true)
+        return tabFinder?(id)
     }
 
-    /// A sidebar connection dropped on a pane: fill it if empty, otherwise
-    /// open next to it on the chosen edge.
-    private func dropConnection(_ connection: Connection, onto targetID: UUID, zone: DropZone) {
-        guard let target = panes[targetID] else { return }
-        let pane: PaneView
-        if let side = zone.side {
-            pane = insertPane(relativeTo: targetID, side: side)
-        } else if target.content == nil {
-            pane = target
-        } else {
-            pane = insertPane(relativeTo: targetID, side: .right)
+    /// Whether a tab let go on that part of a pane would be taken. A strip
+    /// always takes one. The middle of a pane takes a tab of another pane.
+    /// An edge takes any tab but the pane's only one: there would be
+    /// nothing left beside the new pane.
+    func canDrop(_ id: UUID, on target: PaneView, _ drop: PaneDrop) -> Bool {
+        guard owns(target), let (_, source, _) = locate(id) else { return false }
+        switch drop {
+        case .strip: return true
+        case .zone(.center): return source !== target
+        case .zone: return !(source === target && target.tabs.count == 1)
+        }
+    }
+
+    /// Puts a tab where it was dropped, its session running throughout: at
+    /// that place of a pane's strip, into a pane (its middle), or into a
+    /// new pane at that edge of one. This is all that dragging a tab ends
+    /// in, and what the menu's ways of moving a tab call too.
+    @discardableResult
+    func drop(_ id: UUID, on target: PaneView, _ drop: PaneDrop) -> Bool {
+        guard canDrop(id, on: target, drop), let (owner, source, tab) = locate(id) else { return false }
+        let destination: PaneView
+        switch drop {
+        case .strip(let slot):
+            if source === target {
+                target.move(tab, to: slot)
+                target.select(tab)
+            } else {
+                source.release(tab)
+                target.add(tab, at: slot)
+            }
+            destination = target
+        case .zone(let zone):
+            if let side = zone.side {
+                destination = insertPane(relativeTo: target.id, side: side)
+            } else {
+                destination = target
+            }
+            source.release(tab)
+            destination.add(tab)
+        }
+        setFocus(destination.id, makeFirstResponder: true)
+        // A tab that came from another window is followed there.
+        if owner !== self { view.window?.makeKeyAndOrderFront(nil) }
+        return true
+    }
+
+    /// A sidebar connection dropped on a pane: a tab of that pane, or of a
+    /// new pane at the edge it was dropped on.
+    private func dropConnection(_ connection: Connection, on target: PaneView, _ drop: PaneDrop) {
+        var pane = target
+        if case .zone(let zone) = drop, let side = zone.side {
+            pane = insertPane(relativeTo: target.id, side: side)
         }
         onOpenConnection?(connection, pane)
     }
@@ -341,37 +384,52 @@ final class PaneContainerViewController: NSViewController {
     private func makePane(_ id: UUID) -> PaneView {
         let pane = PaneView(id: id)
         pane.onFocusRequest = { [weak self] in self?.setFocus(id, makeFirstResponder: false) }
-        pane.onCloseRequest = { [weak self] in self?.closePane(id) }
-        pane.onDropPane = { [weak self] source, zone in self?.dropPane(source, onto: id, zone: zone) }
-        pane.onDropConnection = { [weak self] connection, zone in self?.dropConnection(connection, onto: id, zone: zone) }
-        pane.contextMenuProvider = { [weak self, weak pane] in
-            guard let self, let pane else { return nil }
-            return self.contextMenuProvider?(pane)
+        pane.onTabsChange = { [weak self] in self?.onContentChange?() }
+        pane.onEmptied = { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            self.paneEmptied(pane)
         }
-        pane.onContentChange = { [weak self] in self?.onContentChange?() }
+        pane.onCloseRequest = { [weak self, weak pane] tab in
+            guard let self, let pane else { return }
+            self.onCloseTabRequest?(pane, tab)
+        }
+        pane.onRenameRequest = { [weak self] tab in self?.onRenameTabRequest?(tab) }
+        pane.tabMenuProvider = { [weak self, weak pane] tab in
+            guard let self, let pane else { return nil }
+            return self.tabMenuProvider?(pane, tab)
+        }
+        pane.canDropTab = { [weak self, weak pane] tab, drop in
+            guard let self, let pane else { return false }
+            return self.canDrop(tab, on: pane, drop)
+        }
+        pane.onDropTab = { [weak self, weak pane] tab, drop in
+            guard let self, let pane else { return }
+            self.drop(tab, on: pane, drop)
+        }
+        pane.onDropConnection = { [weak self, weak pane] connection, drop in
+            guard let self, let pane else { return }
+            self.dropConnection(connection, on: pane, drop)
+        }
+        pane.onDetachTab = { [weak self] tab, point in self?.onDetachTab?(tab, point) }
         return pane
     }
 
-    /// Takes a pane's session out of this tab, closing the pane.
-    func lift(_ pane: PaneView) -> PaneContent? {
-        let takingKeyboard = keyboardIsOurs
-        let content = pane.takeContent()
-        if !remove(pane, takingKeyboard: takingKeyboard), content != nil { onEmptied?() }
-        return content
-    }
-
-    /// Places a session arriving from another tab.
-    func adopt(_ content: PaneContent) {
-        let pane = paneForAdoptedSession()
-        pane.setContent(content)
-        setFocus(pane.id, makeFirstResponder: true)
-    }
-
     private func rebuild() {
+        // Every pane is taken out and put back, the one with the keyboard
+        // among them, and a view that leaves its window loses the
+        // keyboard: it gets it back once it is in again. Without this,
+        // a pane that went away somewhere else in the layout (its last
+        // tab dragged off, a session that ended) left the session being
+        // typed into without the keyboard.
+        let window = view.window
+        let keyboard = (window?.firstResponder as? NSView).flatMap { $0.isDescendant(of: view) ? $0 : nil }
         view.subviews.forEach { $0.removeFromSuperview() }
         let root = build(tree, path: [])
         root.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(root)
+        if let keyboard, keyboard.window === window, window?.firstResponder !== keyboard {
+            window?.makeFirstResponder(keyboard)
+        }
         NSLayoutConstraint.activate([
             root.topAnchor.constraint(equalTo: view.topAnchor),
             root.leadingAnchor.constraint(equalTo: view.leadingAnchor),

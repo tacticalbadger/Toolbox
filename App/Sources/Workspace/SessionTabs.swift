@@ -4,54 +4,68 @@ extension NSPasteboard.PasteboardType {
     static let sessionTab = NSPasteboard.PasteboardType("com.dobbs.toolbox.session-tab")
 }
 
-/// One tab of a workspace: a layout of panes, as a rule with a single
-/// session in it. Sessions get side by side inside a tab when the user
-/// splits it.
-@MainActor
-final class SessionTab {
-    let id = UUID()
-    let paneVC = PaneContainerViewController()
-    /// The name the user gave the tab. Without one it is named after the
-    /// sessions in it.
-    var customName: String?
-
-    static let blankTitle = "New Tab"
-
-    var title: String {
-        customName ?? Self.title(for: paneVC.contents.map(\.tabTitle)) ?? Self.blankTitle
+extension NSPasteboard {
+    /// The tab that is being dragged, if one is.
+    var draggedSessionTab: UUID? {
+        string(forType: .sessionTab).flatMap(UUID.init(uuidString:))
     }
 
-    /// "web01", "web01, db02", "web01, db02 + 3".
-    static func title(for sessions: [String]) -> String? {
-        guard !sessions.isEmpty else { return nil }
-        let shown = sessions.prefix(2).joined(separator: ", ")
-        return sessions.count > 2 ? "\(shown) + \(sessions.count - 2)" : shown
-    }
-
-    /// Nothing in it and nothing split off: where the next session goes.
-    var isBlank: Bool {
-        paneVC.contents.isEmpty && paneVC.paneCount == 1
-    }
-
-    /// What the dot on the tab says about the sessions in it, which matters
-    /// most for a tab that is not showing: all running, one of them over
-    /// and to be reconnected, or neither (on its way up).
-    enum Status: Equatable {
-        case blank, running, waiting, over
-    }
-
-    var status: Status {
-        let sessions = paneVC.contents
-        if sessions.isEmpty { return .blank }
-        if sessions.contains(where: { $0.awaitsReconnect }) { return .over }
-        return sessions.allSatisfy { $0.isLive } ? .running : .waiting
+    /// The connection that is being dragged out of the sidebar, if one is.
+    @MainActor var draggedConnection: Connection? {
+        let nodes = pasteboardItems?.compactMap { $0.string(forType: .sidebarNode) } ?? []
+        for node in nodes {
+            for prefix in ["conn:", "all-conn:"] where node.hasPrefix(prefix) {
+                let id = String(node.dropFirst(prefix.count))
+                if let connection = AppModel.shared.connections.first(where: { $0.id == id }) { return connection }
+            }
+        }
+        return nil
     }
 }
 
-/// The strip of tabs above a workspace's sessions. A tab is shown by a
-/// click, closed by its × or the middle mouse button, renamed by a
-/// double-click, moved along the strip or into another workspace's by
-/// dragging, and made a window of its own by dragging it out.
+/// A session as a tab of a pane: the session, and the name the user gave
+/// the tab if they gave it one.
+@MainActor
+final class SessionTab {
+    let id = UUID()
+    let content: PaneContent
+    /// Without one the tab is named after its session.
+    var customName: String?
+
+    init(_ content: PaneContent) {
+        self.content = content
+    }
+
+    var title: String {
+        customName ?? content.tabTitle
+    }
+
+    /// What the dot on the tab says, which matters most for a tab that is
+    /// not showing: running, over and to be reconnected, or neither (on
+    /// its way up).
+    enum Status: Equatable {
+        case running, waiting, over
+    }
+
+    var status: Status {
+        content.isLive ? .running : (content.awaitsReconnect ? .over : .waiting)
+    }
+}
+
+/// Where on a pane something is dropped: on its strip of tabs, to sit
+/// before the tab at that place, or on the pane itself, at an edge or in
+/// the middle.
+enum PaneDrop: Equatable {
+    case strip(Int)
+    case zone(DropZone)
+}
+
+/// The strip of tabs above a pane's sessions, and the only handle a
+/// session has: its tab is clicked to show it, closed by its × or the
+/// middle mouse button, renamed by a double-click, and dragged along the
+/// strip, onto another pane's strip, onto a pane (an edge makes a new pane
+/// there, the middle joins that pane) or out of the window to be a window
+/// of its own.
 final class SessionTabBar: NSView, NSDraggingSource {
     struct Item: Equatable {
         let id: UUID
@@ -67,21 +81,31 @@ final class SessionTabBar: NSView, NSDraggingSource {
     var onSelect: ((UUID) -> Void)?
     var onClose: ((UUID) -> Void)?
     var onRename: ((UUID) -> Void)?
-    var onNewTab: (() -> Void)?
     var menuProvider: ((UUID) -> NSMenu?)?
-    /// A tab, this strip's or another workspace's, was dropped on the
-    /// strip, to sit before the tab that is at that place now.
+    /// A tab, this strip's or another's, was dropped on the strip, to sit
+    /// before the tab that is at that place now.
     var onDrop: ((UUID, Int) -> Void)?
-    /// A tab of this strip was dragged away and let go where nothing takes
-    /// tabs, at that point of the screen.
+    /// A connection from the sidebar was dropped on the strip.
+    var onDropConnection: ((Connection, Int) -> Void)?
+    /// A tab of this strip was dragged away and let go outside every
+    /// workspace window, at that point of the screen.
     var onDetach: ((UUID, NSPoint) -> Void)?
 
     private(set) var items: [Item] = []
     private(set) var selectedID: UUID?
+    /// Whether this is the strip of the pane that has the focus, where the
+    /// next session opens and the keyboard's shortcuts apply. The tab
+    /// showing there is marked more strongly than the one showing in any
+    /// other pane.
+    var isActive = true {
+        didSet {
+            guard isActive != oldValue else { return }
+            views.values.forEach { $0.inActivePane = isActive }
+        }
+    }
     private var views: [UUID: TabItemView] = [:]
     private let scroll = NSScrollView()
     private let strip = NSView()
-    private let addButton = NSButton()
     private let moreButton = NSButton()
     private let marker = NSView()
     private var tabWidth: CGFloat = SessionTabBar.widest
@@ -97,10 +121,16 @@ final class SessionTabBar: NSView, NSDraggingSource {
         scroll.documentView = strip
         addSubview(scroll)
 
-        configure(addButton, symbol: "plus", label: "New Tab", action: #selector(newTabPressed))
         // Only while there are more tabs than fit.
-        configure(moreButton, symbol: "chevron.down", label: "All Tabs", action: #selector(showAllTabs(_:)))
+        moreButton.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "All Tabs")
+        moreButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        moreButton.isBordered = false
+        moreButton.contentTintColor = .secondaryLabelColor
+        moreButton.toolTip = "All Tabs"
+        moreButton.target = self
+        moreButton.action = #selector(showAllTabs(_:))
         moreButton.isHidden = true
+        addSubview(moreButton)
 
         marker.wantsLayer = true
         marker.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
@@ -108,7 +138,7 @@ final class SessionTabBar: NSView, NSDraggingSource {
         marker.isHidden = true
         addSubview(marker)
 
-        registerForDraggedTypes([.sessionTab])
+        registerForDraggedTypes([.sessionTab, .sidebarNode])
         setAccessibilityElement(true)
         setAccessibilityRole(.tabGroup)
         setAccessibilityLabel("Sessions")
@@ -116,17 +146,6 @@ final class SessionTabBar: NSView, NSDraggingSource {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    private func configure(_ button: NSButton, symbol: String, label: String, action: Selector) {
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-        button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-        button.isBordered = false
-        button.contentTintColor = .secondaryLabelColor
-        button.toolTip = label
-        button.target = self
-        button.action = action
-        addSubview(button)
-    }
 
     /// Takes the tabs as they are now. Views of tabs that stay are kept: a
     /// tab is shown by the press of the mouse that may go on to drag it.
@@ -144,6 +163,7 @@ final class SessionTabBar: NSView, NSDraggingSource {
                 view = existing
             } else {
                 view = TabItemView(item: item, bar: self)
+                view.inActivePane = isActive
                 strip.addSubview(view)
                 views[item.id] = view
             }
@@ -158,7 +178,7 @@ final class SessionTabBar: NSView, NSDraggingSource {
     override func layout() {
         super.layout()
         let button = Self.buttonWidth
-        var room = max(bounds.width - button - 4, 0)
+        var room = bounds.width
         let count = CGFloat(max(items.count, 1))
         let crowded = count * Self.narrowest > room
         moreButton.isHidden = !crowded
@@ -170,7 +190,6 @@ final class SessionTabBar: NSView, NSDraggingSource {
             views[item.id]?.frame = NSRect(x: CGFloat(index) * tabWidth, y: 0, width: tabWidth, height: bounds.height)
         }
         moreButton.frame = NSRect(x: room, y: 0, width: button, height: bounds.height)
-        addButton.frame = NSRect(x: bounds.width - button - 2, y: 0, width: button, height: bounds.height)
         if revealsSelection, let selectedID, let view = views[selectedID] {
             revealsSelection = false
             strip.scrollToVisible(view.frame)
@@ -182,10 +201,6 @@ final class SessionTabBar: NSView, NSDraggingSource {
         bounds.fill()
         NSColor.separatorColor.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
-    }
-
-    @objc private func newTabPressed() {
-        onNewTab?()
     }
 
     @objc private func showAllTabs(_ sender: NSButton) {
@@ -213,8 +228,8 @@ final class SessionTabBar: NSView, NSDraggingSource {
         let dragItem = NSDraggingItem(pasteboardWriter: pasteboardItem)
         dragItem.setDraggingFrame(view.bounds, contents: view.picture())
         let session = view.beginDraggingSession(with: [dragItem], event: event, source: self)
-        // Let go over nothing, the tab becomes a window where it is; it
-        // does not fly back to the strip first.
+        // Let go outside every window, the tab becomes a window where it
+        // is; it does not fly back to the strip first.
         session.animatesToStartingPositionsOnCancelOrFail = false
     }
 
@@ -223,20 +238,29 @@ final class SessionTabBar: NSView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        // Nothing took the tab. Let go on the strip it came from, or just
-        // off it, nothing was meant either.
-        guard operation == [], let window,
-              let text = session.draggingPasteboard.string(forType: .sessionTab), let id = UUID(uuidString: text) else { return }
-        let home = window.convertToScreen(convert(bounds, to: nil)).insetBy(dx: 0, dy: -14)
-        if home.contains(screenPoint) { return }
-        onDetach?(id, screenPoint)
+        guard operation == [], let id = session.draggingPasteboard.draggedSessionTab else { return }
+        tabLetGo(id, at: screenPoint)
     }
 
-    // MARK: Taking a tab that is dropped
-
-    private func draggedTab(_ sender: NSDraggingInfo) -> UUID? {
-        sender.draggingPasteboard.string(forType: .sessionTab).flatMap(UUID.init(uuidString:))
+    /// A dragged tab was let go where nothing took it. Outside every
+    /// workspace window that makes it a window of its own. Over one,
+    /// nothing was meant: there a tab is dropped on a strip or on a pane,
+    /// and a drop that those refuse is not a wish for another window.
+    func tabLetGo(_ id: UUID, at screenPoint: NSPoint) {
+        let overWorkspace = NSApp.windows.contains {
+            $0.isVisible && $0.windowController is WorkspaceWindowController && $0.frame.contains(screenPoint)
+        }
+        if !overWorkspace { onDetach?(id, screenPoint) }
     }
+
+    /// A point of the window just past the last tab, where a drop means
+    /// "at the end": for the checks, which have no mouse to put there.
+    var pointAtEnd: NSPoint {
+        let x = min(CGFloat(items.count) * tabWidth + 6, max(scroll.frame.maxX - 6, 0))
+        return convert(NSPoint(x: x, y: bounds.midY), to: nil)
+    }
+
+    // MARK: Taking what is dropped on the strip
 
     /// The place among the tabs that a drop at the mouse would mean: before
     /// the tab whose left half it is over, after the last one otherwise.
@@ -250,12 +274,13 @@ final class SessionTabBar: NSView, NSDraggingSource {
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard draggedTab(sender) != nil else {
+        let pasteboard = sender.draggingPasteboard
+        guard pasteboard.draggedSessionTab != nil || pasteboard.draggedConnection != nil else {
             marker.isHidden = true
             return []
         }
         let x = convert(NSPoint(x: CGFloat(slot(sender)) * tabWidth, y: 0), from: strip).x
-        marker.frame = NSRect(x: min(max(x - 1, 0), scroll.frame.maxX - 2), y: 4, width: 2, height: bounds.height - 8)
+        marker.frame = NSRect(x: min(max(x - 1, 0), max(scroll.frame.maxX - 2, 0)), y: 4, width: 2, height: bounds.height - 8)
         marker.isHidden = false
         return .move
     }
@@ -270,13 +295,20 @@ final class SessionTabBar: NSView, NSDraggingSource {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         marker.isHidden = true
-        guard let id = draggedTab(sender) else { return false }
-        onDrop?(id, slot(sender))
-        return true
+        let pasteboard = sender.draggingPasteboard
+        if let id = pasteboard.draggedSessionTab {
+            onDrop?(id, slot(sender))
+            return true
+        }
+        if let connection = pasteboard.draggedConnection {
+            onDropConnection?(connection, slot(sender))
+            return true
+        }
+        return false
     }
 }
 
-/// One tab of the strip: a dot for how its sessions are, its name, and a ×
+/// One tab of the strip: a dot for how its session is, its name, and a ×
 /// while the mouse is over it or it is the one showing.
 private final class TabItemView: NSView {
     var item: SessionTabBar.Item {
@@ -285,10 +317,12 @@ private final class TabItemView: NSView {
     var isSelected = false {
         didSet { if isSelected != oldValue { refresh() } }
     }
+    var inActivePane = true {
+        didSet { if inActivePane != oldValue { refresh() } }
+    }
     private weak var bar: SessionTabBar?
     private let label = NSTextField(labelWithString: "")
     private let closeButton = NSButton()
-    private var labelLeading: NSLayoutConstraint?
     /// The name ends before the × while there is one, and at the tab's
     /// edge otherwise: a narrow tab has little room for a name as it is.
     private var labelBeforeClose: NSLayoutConstraint?
@@ -320,12 +354,10 @@ private final class TabItemView: NSView {
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(closeButton)
 
-        let leading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12)
-        labelLeading = leading
         labelBeforeClose = label.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -4)
         labelToEdge = label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10)
         NSLayoutConstraint.activate([
-            leading,
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 25),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -342,9 +374,8 @@ private final class TabItemView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private var dotColor: NSColor? {
+    private var dotColor: NSColor {
         switch item.status {
-        case .blank: return nil
         case .running: return .systemGreen
         case .waiting: return .systemGray
         case .over: return .systemOrange
@@ -353,8 +384,7 @@ private final class TabItemView: NSView {
 
     private func refresh() {
         label.stringValue = item.title
-        label.textColor = isSelected ? .labelColor : .secondaryLabelColor
-        labelLeading?.constant = dotColor == nil ? 12 : 25
+        label.textColor = isSelected && inActivePane ? .labelColor : .secondaryLabelColor
         let closable = isSelected || hovering
         closeButton.isHidden = !closable
         labelToEdge?.isActive = !closable
@@ -368,13 +398,17 @@ private final class TabItemView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let shape = bounds.insetBy(dx: 2, dy: 3)
         if isSelected || hovering {
-            NSColor.labelColor.withAlphaComponent(isSelected ? 0.13 : 0.06).setFill()
+            NSColor.labelColor.withAlphaComponent(isSelected ? (inActivePane ? 0.15 : 0.07) : 0.06).setFill()
             NSBezierPath(roundedRect: shape, xRadius: 6, yRadius: 6).fill()
         }
-        if let dotColor {
-            dotColor.setFill()
-            NSBezierPath(ovalIn: NSRect(x: shape.minX + 9, y: bounds.midY - 3.5, width: 7, height: 7)).fill()
+        if isSelected && inActivePane {
+            // The tab the keyboard's shortcuts are about.
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath(roundedRect: NSRect(x: shape.minX + 8, y: shape.minY, width: shape.width - 16, height: 2),
+                         xRadius: 1, yRadius: 1).fill()
         }
+        dotColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: shape.minX + 9, y: bounds.midY - 3.5, width: 7, height: 7)).fill()
     }
 
     /// The tab as it looks, for the picture that follows the mouse.
@@ -450,137 +484,5 @@ private final class TabItemView: NSView {
 
     @objc private func closePressed() {
         bar?.onClose?(item.id)
-    }
-}
-
-/// The view a workspace's sessions are in. A tab dragged here from another
-/// workspace joins this one; that is also how a tab gets into a window
-/// that shows its sessions only, which has no strip to drop it on.
-private final class SessionAreaView: NSView {
-    weak var owner: SessionAreaViewController?
-    let overlay = DropOverlayView()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        registerForDraggedTypes([.sessionTab])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func tabToTake(_ sender: NSDraggingInfo) -> UUID? {
-        guard let id = sender.draggingPasteboard.string(forType: .sessionTab).flatMap(UUID.init(uuidString:)),
-              owner?.acceptsTab?(id) == true else { return nil }
-        return id
-    }
-
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        draggingUpdated(sender)
-    }
-
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard tabToTake(sender) != nil else {
-            overlay.zone = nil
-            return []
-        }
-        overlay.zone = .center
-        return .move
-    }
-
-    override func draggingExited(_ sender: NSDraggingInfo?) {
-        overlay.zone = nil
-    }
-
-    override func draggingEnded(_ sender: NSDraggingInfo) {
-        overlay.zone = nil
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        overlay.zone = nil
-        guard let id = tabToTake(sender) else { return false }
-        owner?.onDropTab?(id)
-        return true
-    }
-}
-
-/// The part of a workspace beside the sidebar: the strip of tabs and, under
-/// it, the layout of the tab that is showing. The layouts of the other tabs
-/// lie in the same place, hidden. They stay in the window so that their
-/// sessions keep the size, the screen and the window they are drawn for,
-/// as a tab of a window that is not in front does.
-final class SessionAreaViewController: NSViewController {
-    let tabBar = SessionTabBar()
-    private let content = NSView()
-    private var barHeight: NSLayoutConstraint?
-    /// Whether a tab dragged over the sessions would be taken: one of
-    /// another workspace.
-    var acceptsTab: ((UUID) -> Bool)?
-    var onDropTab: ((UUID) -> Void)?
-
-    /// Not for a window that shows a single tab's sessions only.
-    var showsTabBar = true {
-        didSet {
-            guard showsTabBar != oldValue else { return }
-            loadViewIfNeeded()
-            tabBar.isHidden = !showsTabBar
-            barHeight?.constant = showsTabBar ? SessionTabBar.height : 0
-        }
-    }
-
-    override func loadView() {
-        let root = SessionAreaView()
-        root.owner = self
-        let overlay = root.overlay
-        for child in [content, tabBar, overlay] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(child)
-        }
-        overlay.zone = nil
-        let height = tabBar.heightAnchor.constraint(equalToConstant: showsTabBar ? SessionTabBar.height : 0)
-        barHeight = height
-        tabBar.isHidden = !showsTabBar
-        NSLayoutConstraint.activate([
-            height,
-            tabBar.topAnchor.constraint(equalTo: root.topAnchor),
-            tabBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            tabBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            content.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
-            content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            overlay.topAnchor.constraint(equalTo: content.topAnchor),
-            overlay.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            overlay.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-        ])
-        view = root
-    }
-
-    /// Takes a tab's layout in, not showing yet.
-    func add(_ layout: NSViewController) {
-        loadViewIfNeeded()
-        addChild(layout)
-        let child = layout.view
-        child.isHidden = true
-        child.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(child)
-        NSLayoutConstraint.activate([
-            child.topAnchor.constraint(equalTo: content.topAnchor),
-            child.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            child.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            child.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-        ])
-    }
-
-    /// Lets a tab's layout go: closed, or on its way to another window.
-    func remove(_ layout: NSViewController) {
-        layout.view.removeFromSuperview()
-        layout.removeFromParent()
-    }
-
-    func show(_ layout: NSViewController) {
-        for child in children {
-            child.view.isHidden = child !== layout
-        }
     }
 }
