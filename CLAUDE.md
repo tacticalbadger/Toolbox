@@ -1091,17 +1091,92 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-09, on `main`: **Toolbox 0.6.2 is being released from the
-laptop.** It is 0.6.1 plus sessions as tabs of one workspace and the
-search field in the toolbar, which the commit before this one holds;
-this commit sets the version and adds `docs/release-notes/0.6.2.md`. The
-owner read the report, which named what is not verified, and asked for
-the commit and a release as 0.6.2 ("commit the changes, build the app
-and publish as release 0.6.2"; the number is theirs, the session had
+As of 2026-12-09, midday, on `main`. **Toolbox 0.6.2 (build 33) is
+published** as GitHub Release `v0.6.2` (from the laptop); the tag is on
+`6125ec4`. It is 0.6.1 plus sessions as tabs of one workspace and the
+search field in the toolbar (`ab77a80`). The owner read the report on
+that change, which named what is not verified, and asked for the commit
+and the release in one message ("commit the changes, build the app and
+publish as release 0.6.2"; the number is theirs, the session had
 suggested 0.7.0). Whether they tried the build first they did not say.
-If the commit after this one does not record the release, it was not
-published: look at the Releases page before believing either. 0.6.1
-itself is as recorded further down.
+**Nothing in 0.6.2 has been tried against a real host, no tab has been
+dragged with a real mouse, and it is what installed copies are now
+offered.** 0.6.1 itself is as recorded further down.
+
+- Before the version changed, on the laptop: `make core && make app &&
+  make test` (102), clippy clean, and the debug build as a second
+  instance against the local servers, as listed further down in this
+  entry.
+- `make release`: signed, notarized (app and disk image both accepted),
+  stapled, the zip signed with the update key, the feed written and its
+  signature checked against the key in the app. The warnings about
+  precompiled modules under `/toolbox/App/.build` were there again (154
+  lines of the log name them); the build completes and the app runs.
+- Before publishing, on a quarantined copy of the disk image: 24 checks,
+  all passed (Gatekeeper on the image and on the app in it, both tickets,
+  the signature with nested code, hardened runtime on five executables of
+  one team and no entitlement on any, nothing naming the build Mac, no
+  XPC services, the feed address and the update key every copy has, a
+  signed feed required and checked before unpacking, Sparkle's license
+  text), version 0.6.2 (33), 56 files, 5 links, 55 folders. The app
+  copied out of that image, against the fixture and the local servers:
+  remote desktop, SSH, FTP and SFTP browsers and a local terminal as
+  five tabs of one workspace; `--demo-search` through to a connection
+  opened in a new tab; a tab taken out ("sessions only") and sent back;
+  Show Next Tab; a remote desktop its host ended and an SSH connection
+  that was lost, both in tabs that were not showing, each "over" with the
+  pane's menu in `--demo-reconnect`'s lines and live again afterwards;
+  and one picture in light mode (`-NSRequiresAquaSystemAppearance YES`
+  on the command line gives a run that look), where the strip, the tab
+  showing and the dots read as they should. The rehearsal passed against
+  the notarized build, all five checks.
+- After publishing: the four files downloaded back from the release match
+  `SHA256SUMS` and the local files byte for byte; the release is the
+  latest and neither a draft nor a pre-release; the tag is on the commit
+  that set the version; the feed served at
+  `releases/latest/download/appcast.xml` is the file that was built and
+  offers 0.6.2 from this release.
+- A real update, in the way the 0.5.1 record describes: the app from the
+  published `Toolbox-0.6.1.zip` (put aside before `make release` and
+  checked against its release's `SHA256SUMS`), under a bundle identifier
+  of its own, read the real feed, found 0.6.2 (33), downloaded and
+  verified the published zip, and after quitting it was the published
+  app: the same 56 files byte for byte, the same 5 links and 55 folders,
+  the app's own identifier again, signature valid, ticket stapled,
+  "Notarized Developer ID".
+
+Still not verified, beyond the list further down in this entry: an
+update taken by an installed copy, by clicks. The owner's copy in
+`/Applications` on the laptop is 0.6.1 (30) and was not running when the
+release was done (it ran earlier that day; the session did not stop it).
+It was 0.6.0 on 2026-12-04, so it has been updated once since, and
+whether by the updater or by a download is still not known. It is
+offered 0.6.2 from now on.
+
+Afterwards, on the laptop: `build/Toolbox.app` was removed, by the rule
+the owner wrote for this Mac, once the release was on GitHub and with no
+Toolbox running (a plain `rm -rf` with the path written out, as the
+0.6.1 record asks, went through). `build/release/` (the 0.6.2 files) and
+the fixture are still there. The scratch copies of the app, what the
+relabelled copy kept in `~/Library` under its identifier and the
+fixture's record of open folders are gone; no Keychain item was made;
+the test servers are stopped.
+
+Three things from this run for the next one. A check that expects a
+copy taken out of the quarantined image to be quarantined too fails when
+the image is attached with `hdiutil` from a script: the app in it then
+carries no flag to hand on (0.4.0's record saw the flag on such a copy;
+how that image was opened is not written down). Gatekeeper's verdict
+comes from `spctl` on the quarantined image and on the app in it, which
+is what the 24 checks have. `--demo-search ftps --demo-search-open`
+opens the connection that asks about its certificate, and that question
+keeps the app from writing its snapshot: search for a connection that
+asks nothing. And the check scripts (the disk image as a download, a run
+of a given bundle against the fixture, what GitHub serves, the real
+update) were written in the session's scratch folder a fourth time and
+are not in the repository.
+
+**The change itself (2026-12-09, the morning), which 0.6.2 carries.**
 
 What the owner asked for (2026-12-09, with a picture of Royal TSX): "a
 searchfield needs to be on the right side of the application window as
@@ -1227,17 +1302,14 @@ showing for three seconds, and the desktop in its tab.
   desktops in tabs of one window, all of which are asked for a new size
   when the window changes size, as tabs of one window always were.
 
-Left behind on the laptop: `build/Toolbox.app` is the build of this
-state (a debug build, signed for this Mac, still calling itself 0.6.1),
-there for the owner to try; the fixture is in `build/e2e` with the
-remote desktop server's log emptied (it lists keys, and the test copy
-had the keyboard for a minute in all); the test servers are stopped; no
-Keychain item was made; the fixture's record of open folders was taken
-out of the preferences again. Local terminals in these runs were the
-owner's login shell, idle, and ended with each run; none was typed into.
-The paste check used the clipboard for moments and put it back inside
-the same call. The owner's copy from `/Applications` ran throughout and
-was not touched.
+Left behind by these checks: nothing in front of the owner beyond the
+four runs named above; the remote desktop server's log emptied (it lists
+keys, and the test copy had the keyboard for a minute in all); no
+Keychain item. Local terminals in these runs were the owner's login
+shell, idle, and ended with each run; none was typed into. The paste
+check used the clipboard for moments and put it back inside the same
+call. The owner's copy from `/Applications` ran throughout and was not
+touched.
 
 For the next run. `pkill -f <text>` also ends the shell whose own command
 line holds that text, which a command that writes a script with a
