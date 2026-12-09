@@ -1145,16 +1145,16 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-09, afternoon, on `main`: **every pane has tabs of its
-own, the tab is all there is above a session, and a tab is dragged to
-split the window. Built and checked on the laptop, not released yet.**
-`VERSION` is still 0.6.2, and installed copies have 0.6.2, where a tab
-dragged onto a session becomes a separate window and the half that Split
-makes takes no tab. The owner read the report, which named what is not
-verified, and asked for the commit and the release ("commit and release
-as 0.6.3"). Whether they tried the build first they did not say. This
-commit is the change; the version and the release follow. 0.6.2 itself
-is as recorded below this entry.
+As of 2026-12-09, afternoon, on `main`: **Toolbox 0.6.3 is being released
+from the laptop.** It is 0.6.2 plus tabs on every pane, the tab as all
+there is above a session, and a tab dragged to split the window, which
+the commit before this one holds; this commit sets the version and adds
+`docs/release-notes/0.6.3.md`. The owner read the report on that change,
+which named what is not verified, and asked for the commit and the
+release ("commit and release as 0.6.3"). Whether they tried the build
+first they did not say. If the commit after this one does not record the
+release, it was not published: look at the Releases page before
+believing either. 0.6.2 itself is as recorded below this entry.
 
 What the owner said with 0.6.2 in their hands, an hour after it was
 published, with a picture of a remote desktop on a Windows host under a
