@@ -1178,20 +1178,90 @@ kept for the key badge and the spinner when neither shows (names are cut
 
 ## Current state (update in every commit)
 
-As of 2026-12-09, afternoon, on `main`: **Toolbox 0.6.3 is being released
-from the laptop.** It is 0.6.2 plus tabs on every pane, the tab as all
-there is above a session, and a tab dragged to split the window, which
-the commit before this one holds; this commit sets the version and adds
-`docs/release-notes/0.6.3.md`. The owner read the report on that change,
-which named what is not verified, and asked for the commit and the
-release ("commit and release as 0.6.3"). Whether they tried the build
-first they did not say. **A first build of 0.6.3 (36) was made and
-notarized from the version commit and was not published:** the checks
-on it found panes of uneven width when a row is built from left to right
-(the invariant on how panes get their sizes has it). This commit is the
-fix, and the release is built from it. If the commit after this one does
-not record the release, it was not published: look at the Releases page
-before believing either. 0.6.2 itself is as recorded below this entry.
+As of 2026-12-09, afternoon, on `main`. **Toolbox 0.6.3 (build 37) is
+published** as GitHub Release `v0.6.3` (from the laptop); the tag is on
+`32f31d6`, the commit it was built from. It is 0.6.2 plus tabs on every
+pane, the tab as all there is above a session, and a tab dragged to
+split the window (`1f4f302`), and the fix for pane sizes (`32f31d6`); the
+version was set in `d019b0e`, between the two. The owner read the report
+on the change, which named what is not verified, and asked for the commit
+and the release ("commit and release as 0.6.3"). Whether they tried the
+build first they did not say. **Nothing in 0.6.3 has been tried against
+a real host, no drag has been started with a real mouse, and it is what
+installed copies are now offered.** 0.6.2 itself is as recorded below
+this entry.
+
+- Before the version changed, on the laptop: `make core && make app &&
+  make test` (102), clippy clean, and the debug build as a second
+  instance against the local servers, as listed further down in this
+  entry.
+- **A first build, 0.6.3 (36), was made from the version commit,
+  notarized, passed the 24 checks on its disk image, and was not
+  published.** Run against the local servers it showed three panes that
+  were to be thirds at 215, 490 and 352 points when the third was added
+  at the right end of the row, which is how a row is built. The checks
+  before the commit had only ever added a pane in the middle. Cause and
+  fix are in the invariant on how panes get their sizes; it took three
+  changes, each found by logging what the split view was given
+  (`fittingSize` of every pane, and a walk for the view that had a width
+  in mind) before the next was tried. Nobody outside got build 36.
+- `make release` again, from the fix: signed, notarized (app and disk
+  image both accepted), stapled, the zip signed with the update key, the
+  feed written and its signature checked against the key in the app.
+- Before publishing, on a quarantined copy of the disk image: 24 checks,
+  all passed, version 0.6.3 (37), 56 files, 5 links, 55 folders. The app
+  copied out of that image, against the fixture and the local servers:
+  rows of three and four built by dropping on the last pane's edge, on
+  the first's and at the left end, a stack of three, a nested layout,
+  and three across in a window resized afterwards, every pane at its
+  share to the point; the sequence that failed in build 36; Split and a
+  tab into the empty pane; a pane's only tab on its own edge and middle,
+  refused and left where it is; a tab let go outside every window and
+  sent back; a remote desktop its host ended in a pane of its own and an
+  SSH connection lost behind another tab, each "over" with the tab's
+  menu in `--demo-reconnect`'s lines and live again afterwards; sign-outs
+  taking a tab and then its pane; and a picture of three panes in light
+  mode, where the strips and the pane in focus read as they should. The
+  rehearsal passed against the notarized build, all five checks.
+- After publishing: the four files downloaded back from the release match
+  `SHA256SUMS` and the local files byte for byte; the release is the
+  latest and neither a draft nor a pre-release; the tag is on the commit
+  the release was built from; the feed served at
+  `releases/latest/download/appcast.xml` is the file that was built and
+  offers 0.6.3 from this release.
+- A real update, in the way the 0.5.1 record describes: the app from the
+  published `Toolbox-0.6.2.zip` (put aside before `make release` and
+  checked against its release's `SHA256SUMS`), under a bundle identifier
+  of its own, read the real feed, found 0.6.3 (37), downloaded and
+  verified the published zip, and after quitting it was the published
+  app: the same 56 files byte for byte, the same 5 links and 55 folders,
+  the app's own identifier again, signature valid, ticket stapled,
+  "Notarized Developer ID".
+
+Still not verified, beyond the list further down in this entry: an
+update taken by an installed copy, by clicks. The copy in
+`/Applications` on the laptop is still 0.6.1 (30) and was not running:
+the owner's picture of 0.6.2 came from a copy somewhere else (another
+Mac, or one run from a download), which was not asked. It is offered
+0.6.3 from now on.
+
+Afterwards, on the laptop: `build/Toolbox.app` was removed, by the rule
+the owner wrote for this Mac, once the release was on GitHub and with no
+Toolbox running. `build/release/` (the 0.6.3 files) and the fixture are
+still there. The scratch copies of the app, what the relabelled copy
+kept in `~/Library` under its identifier and the fixture's record of
+open folders are gone; no Keychain item was made; the test servers are
+stopped and the remote desktop server's log is emptied.
+
+Two things from this run for the next one. The checks that matter for a
+layout are the ones a user's hands would make: a row is built by
+dropping on the edge of the last pane, and a check that always dropped
+on the first passed with the fault in. And a release build is run
+against the servers before it is published for exactly this: the fault
+was there in the debug build too and was seen only because the release
+run used other sequences.
+
+**The change itself (2026-12-09, afternoon), which 0.6.3 carries.**
 
 What the owner said with 0.6.2 in their hands, an hour after it was
 published, with a picture of a remote desktop on a Windows host under a
@@ -1309,12 +1379,11 @@ only tabs above them.
   its pane changes size: what a real host makes of three such requests
   in a row is not known.
 
-Left behind on the laptop: `build/Toolbox.app` is the build of this
-state (a debug build that calls itself 0.6.2), there for the owner to
-try; the fixture is in `build/e2e` with the remote desktop server's log
-emptied; the test servers are stopped; no Keychain item; the fixture's
-record of open folders taken out of the preferences again; no Toolbox
-running (the owner's copy was not running during this work).
+Left behind by these checks: nothing in front of the owner beyond the
+three runs named above; the remote desktop server's log emptied; no
+Keychain item; the fixture's record of open folders taken out of the
+preferences again. No Toolbox of the owner's was running during this
+work.
 
 For the next run. `DropCheck` is how to check a drop without a mouse:
 find the view by registered types from the hit view upward, hand it a
