@@ -74,6 +74,26 @@ final class DropOverlayView: NSView {
     }
 }
 
+/// Where a pane's sessions lie, one over the other. Each is given the
+/// size of this view by its frame, not by constraints, and that is the
+/// point: a constraint ties both ways, and a session's view that has a
+/// width of its own in mind (the file browser's SwiftUI view has) would
+/// pull its pane towards that width through it. A split view gives way to
+/// such a pull whenever it works its panes out again: of three panes that
+/// were to be thirds, the one with the file browser came out at the 208
+/// points its content asks for. A frame says how big the session is and
+/// carries nothing back.
+private final class SessionStackView: NSView {
+    var sessions: [NSView] = []
+
+    override func layout() {
+        super.layout()
+        for view in sessions where view.frame != bounds {
+            view.frame = bounds
+        }
+    }
+}
+
 /// One pane of a workspace's layout: a strip of tabs and, under it, the
 /// session of the tab that is showing. The sessions of its other tabs lie
 /// in the same place, hidden: they stay in the window, so that each keeps
@@ -117,7 +137,7 @@ final class PaneView: NSView {
     }
 
     let tabBar = SessionTabBar()
-    private let body = NSView()
+    private let body = SessionStackView()
     private let placeholder = NSTextField(wrappingLabelWithString: "No session\n\nDouble-click a connection in the sidebar, or drag one here.\nDrag a tab here to move its session to this side.\n⇧⌘T opens a terminal on this Mac.")
     private let dropOverlay = DropOverlayView()
     private var barHeight: NSLayoutConstraint?
@@ -131,12 +151,22 @@ final class PaneView: NSView {
         placeholder.alignment = .center
         placeholder.textColor = .tertiaryLabelColor
         placeholder.font = NSFont.systemFont(ofSize: 13)
+        // The words have no say in how wide the pane is. A wrapping label
+        // left to itself can come to want a width of twenty thousand
+        // points (one made while its pane had no size yet did), and a
+        // split view gives way to that: the pane beside it, with a file
+        // browser that is content with little, was squeezed to 215 points
+        // where it was to have a third of the window. So the label is
+        // told how wide it may want to be, presses for nothing, and is
+        // only in the pane while the pane is empty.
+        placeholder.preferredMaxLayoutWidth = 420
+        placeholder.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        placeholder.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         for view in [tabBar, body, placeholder, dropOverlay] {
             view.translatesAutoresizingMaskIntoConstraints = false
         }
         addSubview(body)
         addSubview(tabBar)
-        body.addSubview(placeholder)
         addSubview(dropOverlay)
         dropOverlay.zone = nil
         tabBar.isHidden = true
@@ -151,9 +181,6 @@ final class PaneView: NSView {
             body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
             body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
             body.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
-            placeholder.centerXAnchor.constraint(equalTo: body.centerXAnchor),
-            placeholder.centerYAnchor.constraint(equalTo: body.centerYAnchor),
-            placeholder.widthAnchor.constraint(lessThanOrEqualTo: body.widthAnchor, constant: -40),
             dropOverlay.topAnchor.constraint(equalTo: topAnchor),
             dropOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
             dropOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -183,6 +210,22 @@ final class PaneView: NSView {
 
         registerForDraggedTypes([.sessionTab, .sidebarNode])
         updateBorder()
+        showPlaceholder(true)
+    }
+
+    /// Puts the words of an empty pane in, or takes them out.
+    private func showPlaceholder(_ shown: Bool) {
+        guard shown != (placeholder.superview != nil) else { return }
+        guard shown else {
+            placeholder.removeFromSuperview()
+            return
+        }
+        body.addSubview(placeholder)
+        NSLayoutConstraint.activate([
+            placeholder.centerXAnchor.constraint(equalTo: body.centerXAnchor),
+            placeholder.centerYAnchor.constraint(equalTo: body.centerYAnchor),
+            placeholder.widthAnchor.constraint(lessThanOrEqualTo: body.widthAnchor, constant: -40),
+        ])
     }
 
     @available(*, unavailable)
@@ -226,16 +269,14 @@ final class PaneView: NSView {
             }
         }
         tabs.insert(tab, at: min(max(slot ?? tabs.count, 0), tabs.count))
+        // Sized by its frame (see `SessionStackView`).
         let view = content.view
         view.isHidden = true
-        view.translatesAutoresizingMaskIntoConstraints = false
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.autoresizingMask = []
+        view.frame = body.bounds
         body.addSubview(view)
-        NSLayoutConstraint.activate([
-            view.topAnchor.constraint(equalTo: body.topAnchor),
-            view.leadingAnchor.constraint(equalTo: body.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: body.trailingAnchor),
-            view.bottomAnchor.constraint(equalTo: body.bottomAnchor),
-        ])
+        body.sessions.append(view)
         if showing || selectedTab == nil {
             select(tab)
         } else {
@@ -288,6 +329,7 @@ final class PaneView: NSView {
         let hadKeyboard = keyboardIsInside(content.view) || (isFocused && window?.firstResponder === window)
         tabs.remove(at: index)
         content.view.removeFromSuperview()
+        body.sessions.removeAll { $0 === content.view }
         content.onTitleChange = nil
         content.onStateChange = nil
         content.onFocus = nil
@@ -322,6 +364,7 @@ final class PaneView: NSView {
             content.terminate()
             content.view.removeFromSuperview()
         }
+        body.sessions = []
         tabs = []
         selectedTab = nil
         tabsChanged()
@@ -333,7 +376,7 @@ final class PaneView: NSView {
         let any = !tabs.isEmpty
         tabBar.isHidden = !any
         barHeight?.constant = any ? SessionTabBar.height : 0
-        placeholder.isHidden = any
+        showPlaceholder(!any)
         onTabsChange?()
     }
 

@@ -459,7 +459,8 @@ nowhere otherwise), `--demo-update` to look right away and `--demo-update-window
 `--demo-filter-paste <id>` to press ⌘V in the sidebar's filter before and after that connection is opened,
 and in the toolbar's search field, and log where it went (the app has to be frontmost; the clipboard is put back),
 `--expand-all` to expand the whole sidebar tree, `--demo-split` to do Split Right two seconds after launch,
-`--demo-close` to close the pane in focus with all its tabs,
+`--demo-close` to close the pane in focus with all its tabs, `--demo-window-size <width> <height>` to resize the
+window seven seconds after launch,
 `--demo-provider-rename <id> <name>` and `--demo-folder-rename <path> <new path>` to rename a provider or a
 folder after launch and log the outcome,
 `--edit-connection <id|new>` and

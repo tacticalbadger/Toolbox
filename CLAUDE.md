@@ -243,7 +243,9 @@ browser as a double-click does),
 nearly everything is a run in the background, where no window has the
 keyboard), `--expand-all`,
 `--demo-close` (close the pane in focus with all its tabs after 6 s, as
-File ▸ Close Pane does, without the question), `--demo-split` (Split
+File ▸ Close Pane does, without the question),
+`--demo-window-size <width> <height>` (the first workspace's window
+gets that content size after 7 s), `--demo-split` (Split
 Right after 2 s: an empty pane beside the one in focus, which resizes an
 RDP desktop), `--edit-connection <id|new>`,
 `--edit-provider <id|new>`, `--edit-credential <id|new>`,
@@ -601,6 +603,37 @@ as `Toolbox-*.ips` (JSON: header line, then body with `threads[].frames`).
     strip (`sessionContains`): a right-click on a tab is that tab's.
   - `RdpSessionView.mouseIsOverPane` is false for a desktop that is
     hidden, or its pointer shape would show over another tab's session.
+- How panes get their sizes, which cost the first build of 0.6.3 (found
+  by its checks, before anything was published: three panes that were to
+  be thirds came out 215, 490 and 352 points wide, four came out 526, 2,
+  264 and 264). Three things, each needed:
+  - A session's view is given its pane's size by its **frame**, not by
+    constraints (`SessionStackView`). A constraint ties both ways: a view
+    that has a width of its own in mind (the file browser's SwiftUI view
+    asks for 208 points) pulls its pane towards that width through it,
+    and a split view gives way whenever it works its panes out again. A
+    pane's `fittingSize` has to stay next to nothing whatever is in it.
+  - The words of an empty pane have no say either: a wrapping label made
+    while its pane had no size came to want twenty thousand points. It
+    is told how wide it may want to be, presses for nothing, and is in
+    the pane only while the pane is empty.
+  - `PaneContainerViewController.build` gives every pane and every
+    nested split its size **before** it goes into its split view. A
+    split view starts out from the sizes its views come with, and that
+    is the one dependable way to say how its room is shared. Putting the
+    dividers in place afterwards (`setPosition`, which is what
+    `PaneSplitView.apply` did alone up to 0.6.2) is not: with a new pane
+    that comes in without a size the split view scales the others, and
+    setting one divider moves another. `apply` is still there for a
+    layout that had no size to go by yet, and does nothing when the
+    sizes are right.
+  To look into something like this again: log each pane's `fittingSize`
+  and walk its views for the one with a width in mind; `snapshot.txt`
+  has every pane's size, and `--demo-window-size <width> <height>`
+  resizes the window after 7 s to see how the room is shared then. Build
+  rows by dropping on the **last** pane's edge as well as the first's:
+  the first checks only ever added a pane in the middle, where nothing
+  went wrong.
 - A pane whose last tab is closed or dragged away is told through
   `PaneView.onEmptied` and is taken out on the next turn of the run loop
   (not from inside the drop that emptied it, and only if it is still
@@ -1152,9 +1185,13 @@ the commit before this one holds; this commit sets the version and adds
 `docs/release-notes/0.6.3.md`. The owner read the report on that change,
 which named what is not verified, and asked for the commit and the
 release ("commit and release as 0.6.3"). Whether they tried the build
-first they did not say. If the commit after this one does not record the
-release, it was not published: look at the Releases page before
-believing either. 0.6.2 itself is as recorded below this entry.
+first they did not say. **A first build of 0.6.3 (36) was made and
+notarized from the version commit and was not published:** the checks
+on it found panes of uneven width when a row is built from left to right
+(the invariant on how panes get their sizes has it). This commit is the
+fix, and the release is built from it. If the commit after this one does
+not record the release, it was not published: look at the Releases page
+before believing either. 0.6.2 itself is as recorded below this entry.
 
 What the owner said with 0.6.2 in their hands, an hour after it was
 published, with a picture of a remote desktop on a Windows host under a

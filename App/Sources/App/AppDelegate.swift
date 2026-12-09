@@ -453,6 +453,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
            let after = Double(args[index + 1]) {
             DispatchQueue.main.asyncAfter(deadline: .now() + after) { ReconnectCheck.run() }
         }
+        // Testing aid: `--demo-window-size <width> <height>` gives the first
+        // workspace's window that size after 7 s, as dragging its corner
+        // does in the end: what the panes make of the room, and what a
+        // remote desktop makes of its pane's new size.
+        if let index = args.firstIndex(of: "--demo-window-size"), index + 2 < args.count,
+           let width = Double(args[index + 1]), let height = Double(args[index + 2]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 7) {
+                controller.window?.setContentSize(NSSize(width: width, height: height))
+                NSLog("%@", "window-size: \(Int(width))x\(Int(height))")
+            }
+        }
         // Testing aid: close the pane that has the focus, with every tab in
         // it, after 6 s (after the drops of `--demo-drop`), as File ▸ Close
         // Pane does, without the question.

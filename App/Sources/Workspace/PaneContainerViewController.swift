@@ -40,13 +40,24 @@ final class PaneSplitView: NSSplitView {
         guard total > 0, count > 1, ratios.count == count else { return }
         applied = true
         applying = true
+        defer { applying = false }
         let usable = total - dividerThickness * CGFloat(count - 1)
-        var position: CGFloat = 0
-        for index in 0 ..< count - 1 {
-            position += usable * ratios[index]
-            setPosition(position + dividerThickness * CGFloat(index), ofDividerAt: index)
+        func settled() -> Bool {
+            let sizes = arrangedSubviews.map { isVertical ? $0.frame.width : $0.frame.height }
+            return zip(sizes, ratios).allSatisfy { abs($0 - usable * $1) <= 1.5 }
         }
-        applying = false
+        // As a rule there is nothing to do: the layout gives every pane
+        // its size before it is put in here (see `build`), and a split
+        // view starts out from the sizes its views come with. This is for
+        // the times it had no size to go by yet. Moving one divider can
+        // move the ones before it, so the places are set until they hold.
+        for _ in 0 ..< 4 where !settled() {
+            var position: CGFloat = 0
+            for index in 0 ..< count - 1 {
+                position += usable * ratios[index]
+                setPosition(position + dividerThickness * CGFloat(index), ofDividerAt: index)
+            }
+        }
     }
 
     private func handleResize() {
@@ -424,7 +435,7 @@ final class PaneContainerViewController: NSViewController {
         let window = view.window
         let keyboard = (window?.firstResponder as? NSView).flatMap { $0.isDescendant(of: view) ? $0 : nil }
         view.subviews.forEach { $0.removeFromSuperview() }
-        let root = build(tree, path: [])
+        let root = build(tree, path: [], size: view.bounds.size)
         root.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(root)
         if let keyboard, keyboard.window === window, window?.firstResponder !== keyboard {
@@ -441,25 +452,42 @@ final class PaneContainerViewController: NSViewController {
         onLayoutChange?()
     }
 
-    private func build(_ node: PaneTree, path: [Int]) -> NSView {
+    /// The views for a part of the tree, each already of the size it is to
+    /// have (`size`: the room this part gets; nothing while the layout has
+    /// no size itself). A split view starts out from the sizes its views
+    /// come with, and that is the one dependable way to say how its room
+    /// is shared. Putting the dividers in place afterwards is not: with a
+    /// new pane that comes in without a size, the split view scales the
+    /// others to make room, and setting one divider moves another (four
+    /// panes that were to be quarters came out 526, 2, 264 and 264 points
+    /// wide, whatever the order the dividers were set in).
+    private func build(_ node: PaneTree, path: [Int], size: NSSize) -> NSView {
+        let sized = size.width > 0 && size.height > 0
         switch node {
         case .leaf(let id):
             let pane = panes[id]!
             pane.removeFromSuperview()
             pane.translatesAutoresizingMaskIntoConstraints = true
+            if sized { pane.setFrameSize(size) }
             return pane
         case .split(let axis, let children, let ratios):
             let split = PaneSplitView()
             split.isVertical = axis == .horizontal
             split.dividerStyle = .thin
+            if sized { split.setFrameSize(size) }
             split.path = path
             split.ratios = ratios
             split.onRatiosChanged = { [weak self] path, fractions in
                 guard let self else { return }
                 self.tree = self.tree.withRatios(fractions, atPath: path)
             }
+            let along = axis == .horizontal ? size.width : size.height
+            let usable = max(along - split.dividerThickness * CGFloat(children.count - 1), 0)
             for (index, child) in children.enumerated() {
-                split.addArrangedSubview(build(child, path: path + [index]))
+                let share = sized && index < ratios.count ? (usable * ratios[index]).rounded() : 0
+                let room = axis == .horizontal ? NSSize(width: share, height: size.height)
+                    : NSSize(width: size.width, height: share)
+                split.addArrangedSubview(build(child, path: path + [index], size: room))
             }
             return split
         }
