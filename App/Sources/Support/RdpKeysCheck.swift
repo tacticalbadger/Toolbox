@@ -22,7 +22,7 @@ enum RdpKeysCheck {
     private static let command: UInt16 = 0x37
 
     static func run() {
-        let panes = (NSApp.delegate as? AppDelegate)?.workspaces.flatMap { $0.paneVC.contents } ?? []
+        let panes = (NSApp.delegate as? AppDelegate)?.sessions ?? []
         guard let pane = panes.compactMap({ $0 as? RdpSessionView }).first, pane.isLive, let window = pane.window else {
             NSLog("rdp-keys: no live remote desktop")
             return

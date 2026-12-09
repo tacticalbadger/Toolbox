@@ -63,7 +63,8 @@ final class PaneSplitView: NSSplitView {
     }
 }
 
-/// Owns the pane tree of one workspace and the views that render it.
+/// Owns the pane tree of one tab of a workspace and the views that render
+/// it.
 final class PaneContainerViewController: NSViewController {
     private(set) var tree: PaneTree
     private var panes: [UUID: PaneView] = [:]
@@ -73,10 +74,11 @@ final class PaneContainerViewController: NSViewController {
     var onOpenConnection: ((Connection, PaneView) -> Void)?
     /// Builds the header context menu for a pane.
     var contextMenuProvider: ((PaneView) -> NSMenu?)?
-    /// A session came, went, or changed its title.
+    /// A session came, went, changed its title, or started or stopped
+    /// running.
     var onContentChange: (() -> Void)?
-    /// The workspace's last pane was closed or moved away: nothing is left
-    /// in it.
+    /// The tab's last pane was closed or moved away: nothing is left in
+    /// it.
     var onEmptied: (() -> Void)?
     private var clickMonitor: Any?
 
@@ -122,8 +124,16 @@ final class PaneContainerViewController: NSViewController {
         }
     }
 
+    /// Whether this layout is the one its window shows. A workspace keeps
+    /// the layouts of all its tabs in one window, one over the other, and
+    /// only the showing one has anything to do with the mouse and the
+    /// keyboard.
+    var isShowing: Bool {
+        isViewLoaded && view.window != nil && !view.isHiddenOrHasHiddenAncestor
+    }
+
     private func noteClick(_ event: NSEvent) {
-        guard let window = view.window, event.window === window else { return }
+        guard isShowing, let window = view.window, event.window === window else { return }
         for (id, pane) in panes where id != focusedID {
             let point = pane.convert(event.locationInWindow, from: nil)
             if pane.bounds.contains(point) {
@@ -139,7 +149,7 @@ final class PaneContainerViewController: NSViewController {
     /// focused one by then, which is the one the menu's items act on.
     func clicked(_ event: NSEvent) -> (PaneView, NSMenu)? {
         noteClick(event)
-        guard event.type == .rightMouseDown, let window = view.window, event.window === window,
+        guard isShowing, event.type == .rightMouseDown, let window = view.window, event.window === window,
               window.attachedSheet == nil else { return nil }
         let pane = focusedPane
         guard pane.content?.awaitsReconnect == true,
@@ -166,7 +176,17 @@ final class PaneContainerViewController: NSViewController {
     /// Sessions that closing the workspace would interrupt (an idle local
     /// shell is live, but nothing is lost by closing it).
     var sessionsToWarnAbout: Int {
-        panes.values.filter { $0.content?.closeWarning != nil }.count
+        closeWarnings.count
+    }
+
+    /// What closing every pane would interrupt, a sentence per session.
+    var closeWarnings: [String] {
+        panesInOrder.compactMap { $0.content?.closeWarning }
+    }
+
+    /// Whether a pane is one of this layout's.
+    func owns(_ pane: PaneView) -> Bool {
+        panes[pane.id] === pane
     }
 
     /// The sessions, in the order of the layout.
@@ -185,7 +205,7 @@ final class PaneContainerViewController: NSViewController {
         return tree.leaves.compactMap { panes[$0] }.first { $0.content == nil }
     }
 
-    /// The pane a session moved here from another workspace goes in: an
+    /// The pane a session moved here from another tab goes in: an
     /// empty one, otherwise a fresh pane split to the right of the focused
     /// one.
     func paneForAdoptedSession() -> PaneView {
@@ -209,22 +229,35 @@ final class PaneContainerViewController: NSViewController {
         return pane
     }
 
+    /// Whether the keyboard is this layout's to place: it is in one of its
+    /// panes, or nowhere (what it was in is gone). Not while the user is
+    /// typing elsewhere in the window, as in the sidebar's filter: a
+    /// session that ends by itself in that moment must not take the
+    /// keyboard along, least of all into another session.
+    private var keyboardIsOurs: Bool {
+        guard isViewLoaded, let window = view.window else { return false }
+        guard let responder = window.firstResponder as? NSView else { return true }
+        return responder.isDescendant(of: view)
+    }
+
     /// Closes a pane's session. The last remaining pane is emptied, not
     /// removed, and the workspace is told that nothing is left in it.
     func closePane(_ id: UUID) {
         guard let pane = panes[id] else { return }
         let hadSession = pane.content != nil
+        let takingKeyboard = keyboardIsOurs
         pane.setContent(nil)
-        if !remove(pane), hadSession { onEmptied?() }
+        if !remove(pane, takingKeyboard: takingKeyboard), hadSession { onEmptied?() }
     }
 
     /// Takes a pane out of the layout, unless it is the only one. Returns
-    /// whether it was removed.
+    /// whether it was removed. The keyboard goes to the pane that is left
+    /// with the focus only if it was this layout's to place before.
     @discardableResult
-    private func remove(_ pane: PaneView) -> Bool {
+    private func remove(_ pane: PaneView, takingKeyboard: Bool) -> Bool {
         let id = pane.id
         guard tree.leaves.count > 1 else {
-            setFocus(id, makeFirstResponder: true)
+            setFocus(id, makeFirstResponder: takingKeyboard)
             return false
         }
         let order = tree.leaves
@@ -240,7 +273,7 @@ final class PaneContainerViewController: NSViewController {
         panes[id] = nil
         pane.removeFromSuperview()
         rebuild()
-        setFocus(next, makeFirstResponder: focusMoved)
+        setFocus(next, makeFirstResponder: focusMoved && takingKeyboard)
         return true
     }
 
@@ -256,7 +289,9 @@ final class PaneContainerViewController: NSViewController {
         for (paneID, view) in panes {
             view.isFocused = paneID == id
         }
-        if makeFirstResponder {
+        // A layout that is not showing does not take the keyboard away
+        // from the one that is; its pane gets it when its tab is shown.
+        if makeFirstResponder, isShowing {
             pane.focus()
         }
         onLayoutChange?()
@@ -317,14 +352,15 @@ final class PaneContainerViewController: NSViewController {
         return pane
     }
 
-    /// Takes a pane's session out of this workspace, closing the pane.
+    /// Takes a pane's session out of this tab, closing the pane.
     func lift(_ pane: PaneView) -> PaneContent? {
+        let takingKeyboard = keyboardIsOurs
         let content = pane.takeContent()
-        if !remove(pane), content != nil { onEmptied?() }
+        if !remove(pane, takingKeyboard: takingKeyboard), content != nil { onEmptied?() }
         return content
     }
 
-    /// Places a session arriving from another workspace.
+    /// Places a session arriving from another tab.
     func adopt(_ content: PaneContent) {
         let pane = paneForAdoptedSession()
         pane.setContent(content)

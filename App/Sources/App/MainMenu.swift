@@ -27,7 +27,9 @@ enum MainMenu {
 
         // File
         let file = NSMenu(title: "File")
-        file.addItem(withTitle: "New Workspace", action: #selector(AppDelegate.newWorkspace(_:)), keyEquivalent: "t")
+        file.addItem(withTitle: "New Tab", action: #selector(WorkspaceWindowController.newTab(_:)), keyEquivalent: "t")
+        let newWorkspace = file.addItem(withTitle: "New Workspace", action: #selector(AppDelegate.newWorkspace(_:)), keyEquivalent: "n")
+        newWorkspace.keyEquivalentModifierMask = [.command, .option]
         let localTerminal = file.addItem(withTitle: "New Local Terminal",
                                          action: #selector(WorkspaceWindowController.newLocalTerminal(_:)), keyEquivalent: "t")
         localTerminal.keyEquivalentModifierMask = [.command, .shift]
@@ -42,6 +44,8 @@ enum MainMenu {
         file.addItem(withTitle: "Sync Providers", action: #selector(AppDelegate.syncProviders(_:)), keyEquivalent: "r")
         file.addItem(.separator())
         file.addItem(withTitle: "Close Pane", action: #selector(WorkspaceWindowController.closePane(_:)), keyEquivalent: "w")
+        let closeTab = file.addItem(withTitle: "Close Tab", action: #selector(WorkspaceWindowController.closeTab(_:)), keyEquivalent: "w")
+        closeTab.keyEquivalentModifierMask = [.command, .option]
         let closeWorkspace = file.addItem(withTitle: "Close Workspace", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         closeWorkspace.keyEquivalentModifierMask = [.command, .shift]
         main.addItem(submenu: file)
@@ -78,6 +82,10 @@ enum MainMenu {
         let view = NSMenu(title: "View")
         let toggleSidebar = view.addItem(withTitle: "Toggle Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s")
         toggleSidebar.keyEquivalentModifierMask = [.command, .control]
+        // The keyboard into the toolbar's search field, which filters the
+        // sidebar: ⌥⌘F, as in the Finder.
+        let search = view.addItem(withTitle: "Search Connections", action: #selector(WorkspaceWindowController.searchConnections(_:)), keyEquivalent: "f")
+        search.keyEquivalentModifierMask = [.command, .option]
         let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
         themeItem.submenu = themeMenu()
         view.addItem(themeItem)
@@ -102,23 +110,34 @@ enum MainMenu {
         let reconnect = pane.addItem(withTitle: "Reconnect", action: #selector(WorkspaceWindowController.reconnectPane(_:)), keyEquivalent: "r")
         reconnect.keyEquivalentModifierMask = [.command, .control]
         pane.addItem(.separator())
-        let moveNew = pane.addItem(withTitle: "Move Pane to New Workspace", action: #selector(WorkspaceWindowController.movePaneToNewWorkspace(_:)), keyEquivalent: "m")
+        let moveNew = pane.addItem(withTitle: "Move Pane to New Tab", action: #selector(WorkspaceWindowController.movePaneToNewTab(_:)), keyEquivalent: "m")
         moveNew.keyEquivalentModifierMask = [.command, .shift]
-        let moveTo = NSMenuItem(title: "Move Pane to Workspace", action: nil, keyEquivalent: "")
-        let moveToMenu = NSMenu(title: "Move Pane to Workspace")
+        let moveTo = NSMenuItem(title: "Move Pane to Tab", action: nil, keyEquivalent: "")
+        let moveToMenu = NSMenu(title: "Move Pane to Tab")
         moveToMenu.delegate = NSApp.delegate as? NSMenuDelegate
         moveTo.submenu = moveToMenu
         pane.addItem(moveTo)
         main.addItem(submenu: pane)
 
-        // Window (AppKit appends the tab items itself)
+        // Window. The tabs are a workspace's own (the system's window tabs
+        // are not used), so the items for them are too, with the shortcuts
+        // the system's have.
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        let rename = window.addItem(withTitle: "Rename Workspace…", action: #selector(WorkspaceWindowController.renameWorkspace(_:)), keyEquivalent: "r")
+        window.addItem(.separator())
+        // ⇧ with the tab key is a character of its own (a back tab). An
+        // item that names the tab character and ⇧ is found for a plain
+        // ⌃Tab too, which then went backwards.
+        let previousTab = window.addItem(withTitle: "Show Previous Tab", action: #selector(WorkspaceWindowController.showPreviousTab(_:)), keyEquivalent: "\u{19}")
+        previousTab.keyEquivalentModifierMask = [.control, .shift]
+        let nextTab = window.addItem(withTitle: "Show Next Tab", action: #selector(WorkspaceWindowController.showNextTab(_:)), keyEquivalent: "\t")
+        nextTab.keyEquivalentModifierMask = [.control]
+        let rename = window.addItem(withTitle: "Rename Tab…", action: #selector(WorkspaceWindowController.renameTab(_:)), keyEquivalent: "r")
         rename.keyEquivalentModifierMask = [.command, .shift]
-        // For a workspace whose tab was dragged out: it has no tab bar left
-        // to drag it back by.
+        window.addItem(withTitle: "Move Tab to New Window", action: #selector(WorkspaceWindowController.detachTab(_:)), keyEquivalent: "")
+        // For a tab that was taken out: its window has no strip to drag it
+        // back by.
         window.addItem(withTitle: "Move Window Back to Tabs", action: #selector(WorkspaceWindowController.rejoinTabs(_:)), keyEquivalent: "")
         window.addItem(.separator())
         window.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")

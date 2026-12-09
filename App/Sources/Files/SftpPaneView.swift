@@ -8,7 +8,10 @@ final class SftpPaneView: NSView, PaneContent {
     let model: SftpModel
     private var terminated = false
     /// On its way up: credentials are being found, or the connection made.
-    private var starting = true
+    private var starting = true {
+        // What the tab says about the session goes by this too.
+        didSet { if starting != oldValue { onStateChange?() } }
+    }
 
     private let host: NSHostingView<SftpBrowserView>
     private var cancellable: AnyCancellable?

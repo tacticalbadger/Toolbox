@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The workspace's split into sidebar and panes.
+/// The workspace's split into sidebar and sessions.
 private final class WorkspaceSplitViewController: NSSplitViewController {
     /// Asked first when the sidebar is to be shown or hidden; `true` means
     /// the workspace has dealt with it.
@@ -13,52 +13,57 @@ private final class WorkspaceSplitViewController: NSSplitViewController {
     }
 }
 
-/// One workspace: a window (shown as a native tab) holding the connection
-/// sidebar and a pane layout.
+/// One workspace: a window holding the connection sidebar and, beside it,
+/// the sessions, each in a tab of the strip above them. Sessions open as
+/// tabs of the workspace they were asked for in; another workspace is
+/// another window, and the user's to ask for.
 final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
-    NSMenuItemValidation, NSToolbarItemValidation {
-    static var counter = 0
-    static let tabbingIdentifier = NSWindow.TabbingIdentifier("com.dobbs.Toolbox.workspace")
-
-    let paneVC = PaneContainerViewController()
+    NSMenuItemValidation, NSToolbarItemValidation, NSSearchFieldDelegate {
     private let splitVC = WorkspaceSplitViewController()
+    private let area = SessionAreaViewController()
     private(set) var sidebar: SidebarOutlineController!
     private var editorSheet: NSWindow?
-    /// What the workspace is called while nothing is in it ("Workspace 3").
-    private let placeholderName: String
-    /// The name the user gave the workspace. Without one its tab is named
-    /// after the sessions in it.
-    private var customName: String?
 
-    /// Whether this workspace was taken out of a tab bar to be a window of
-    /// its own (its tab dragged out, or Window ▸ Move Tab to New Window).
-    /// Such a window is its sessions under a plain title bar: no sidebar,
-    /// no toolbar, no tab bar. It is a whole workspace again once it shares
-    /// a window with other tabs, once its sessions are gone, and when the
+    /// The tabs, in the order of the strip. There is always one: with no
+    /// session open it is a blank tab, where the next session goes.
+    private(set) var tabs: [SessionTab] = []
+    /// The tab that is showing.
+    private(set) var selectedTab: SessionTab
+    /// The pane layout of the tab that is showing.
+    var paneVC: PaneContainerViewController { selectedTab.paneVC }
+
+    /// Whether this workspace is a tab that was taken out of a strip to be
+    /// a window of its own (dragged out, or Window ▸ Move Tab to New
+    /// Window). Such a window is its sessions under a plain title bar: no
+    /// sidebar, no toolbar, no strip of tabs. It is a whole workspace again
+    /// once a second tab joins it, once its sessions are gone, and when the
     /// sidebar is asked for (View ▸ Toggle Sidebar).
     private(set) var standsAlone = false {
         didSet {
             if standsAlone != oldValue { applyChrome() }
         }
     }
-    /// The tab group this window was last seen in, and the tabs it had.
-    private var groupSeen: (group: NSWindowTabGroup, tabs: Int)?
     /// How the sidebar was when the workspace became a window of its own.
     private var sidebarWasCollapsed = false
     /// The window's toolbar, kept while the window goes without one.
     private var toolbar: NSToolbar?
 
-    init(name: String) {
-        placeholderName = name
+    /// A workspace with a blank tab, or one made of a tab that arrives
+    /// with its sessions running (`alone`: as a window of those only).
+    init(adopting tab: SessionTab? = nil, standsAlone alone: Bool = false) {
+        let first = tab ?? SessionTab()
+        selectedTab = first
+        standsAlone = alone
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = name
-        window.tabbingMode = .preferred
-        window.tabbingIdentifier = Self.tabbingIdentifier
+        window.title = "Toolbox"
+        // The tabs are the workspace's own, one for every session. The
+        // system's window tabs would be a second row of them.
+        window.tabbingMode = .disallowed
         window.toolbarStyle = .unified
         window.minSize = NSSize(width: 720, height: 420)
         window.center()
@@ -84,13 +89,18 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             )
         )
         sidebar.expandAllOnLoad = CommandLine.arguments.contains("--expand-all")
+        // One filter, two fields: the sidebar's own and the toolbar's.
+        sidebar.onFilterChange = { [weak self] text in
+            guard let field = self?.searchItem.searchField, field.stringValue != text else { return }
+            field.stringValue = text
+        }
         self.sidebar = sidebar
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 220
         sidebarItem.maximumThickness = 520
         sidebarItem.preferredThicknessFraction = 0.25
         sidebarItem.canCollapse = true
-        let content = NSSplitViewItem(viewController: paneVC)
+        let content = NSSplitViewItem(viewController: area)
         content.minimumThickness = 420
         splitVC.addSplitViewItem(sidebarItem)
         splitVC.addSplitViewItem(content)
@@ -107,14 +117,34 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         window.toolbar = toolbar
         self.toolbar = toolbar
 
-        paneVC.onLayoutChange = { [weak self] in
-            self?.window?.toolbar?.validateVisibleItems()
-            self?.refreshTitle()
+        let strip = area.tabBar
+        strip.onSelect = { [weak self] id in
+            guard let self, let tab = self.tab(id) else { return }
+            self.select(tab)
         }
-        paneVC.onContentChange = { [weak self] in self?.refreshTitle() }
-        paneVC.onEmptied = { [weak self] in self?.workspaceEmptied() }
-        paneVC.onOpenConnection = { [weak self] connection, pane in self?.open(connection, in: pane) }
-        paneVC.contextMenuProvider = { [weak self] pane in self?.paneMenu(for: pane) }
+        strip.onClose = { [weak self] id in
+            guard let self, let tab = self.tab(id) else { return }
+            self.close(tab)
+        }
+        strip.onRename = { [weak self] id in
+            guard let self, let tab = self.tab(id) else { return }
+            self.rename(tab)
+        }
+        strip.onNewTab = { [weak self] in self?.newTab(nil) }
+        strip.menuProvider = { [weak self] id in
+            guard let self, let tab = self.tab(id) else { return nil }
+            return self.tabMenu(for: tab)
+        }
+        strip.onDrop = { [weak self] id, slot in self?.tabDropped(id, at: slot) }
+        strip.onDetach = { [weak self] id, point in
+            guard let self, let tab = self.tab(id) else { return }
+            self.detach(tab, at: point)
+        }
+        area.acceptsTab = { [weak self] id in
+            guard let self else { return false }
+            return self.tab(id) == nil && (NSApp.delegate as? AppDelegate)?.tab(id) != nil
+        }
+        area.onDropTab = { [weak self] id in self?.tabDropped(id, at: nil) }
         splitVC.sidebarToggled = { [weak self] in
             // A window of its sessions only has no sidebar to show by
             // itself: the whole workspace comes back, sidebar open.
@@ -123,6 +153,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             self.standsAlone = false
             return true
         }
+
+        install(first)
+        area.show(first.paneVC)
+        if alone { applyChrome() }
+        refreshTitles()
     }
 
     @available(*, unavailable)
@@ -131,33 +166,42 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     // MARK: Where sessions go
 
     /// Where a new session goes when nobody chose a pane for it: an empty
-    /// pane of this workspace, otherwise a workspace tab of its own.
-    /// Putting sessions side by side is left to the user: Split Right or
-    /// Down and open into the empty pane, drop a connection on a pane's
-    /// edge, or move a pane to another workspace.
+    /// pane of the tab that is showing, else a blank tab of this workspace,
+    /// else a new tab at the end of its strip. Never another workspace, and
+    /// never a split: putting sessions side by side is left to the user
+    /// (Split Right or Down and open into the empty pane, drop a connection
+    /// on a pane's edge, or move a pane to another tab), and so is opening
+    /// a second workspace.
     private func placeForNewSession() -> (workspace: WorkspaceWindowController, pane: PaneView) {
         if let pane = paneVC.emptyPane { return (self, pane) }
-        guard let delegate = NSApp.delegate as? AppDelegate else {
-            return (self, paneVC.paneForAdoptedSession())
-        }
         // A window of its sessions only is not where sessions collect. The
         // next one goes where it would from the workspace window in front,
         // or into a workspace window of its own when there is none.
-        if standsAlone {
+        if standsAlone, let delegate = NSApp.delegate as? AppDelegate {
             if let home = delegate.frontWholeWorkspace { return home.placeForNewSession() }
-            let workspace = delegate.newWorkspaceWindow(asTab: false)
+            let workspace = delegate.newWorkspaceWindow()
             return (workspace, workspace.paneVC.focusedPane)
         }
-        // At the end of the tab bar, so tabs stay in the order the sessions
-        // were opened in whichever tab they were opened from.
-        let workspace = delegate.newWorkspaceWindow(asTab: true, beside: window?.tabGroup?.windows.last ?? window)
-        // The sidebar the session was picked in carries on in the new tab:
-        // same width, same filter, same folders open, same place in the list.
-        workspace.matchSidebar(of: self)
-        return (workspace, workspace.paneVC.focusedPane)
+        let tab = tabs.first { $0.isBlank } ?? addTab()
+        select(tab)
+        return (self, tab.paneVC.focusedPane)
     }
 
-    private func matchSidebar(of other: WorkspaceWindowController) {
+    /// The same, with that workspace's window in front when it is another.
+    private func placeInFront() -> (workspace: WorkspaceWindowController, pane: PaneView) {
+        let place = placeForNewSession()
+        if place.workspace !== self { place.workspace.window?.makeKeyAndOrderFront(nil) }
+        return place
+    }
+
+    /// Puts a session into a pane, showing the pane's tab.
+    private func put(_ content: PaneContent, in pane: PaneView) {
+        if let tab = tab(of: pane), tab !== selectedTab { select(tab, takingKeyboard: false) }
+        pane.setContent(content)
+        layout(of: pane).setFocus(pane.id, makeFirstResponder: true)
+    }
+
+    func matchSidebar(of other: WorkspaceWindowController) {
         guard let mine = splitVC.splitViewItems.first, let theirs = other.splitVC.splitViewItems.first else { return }
         window?.layoutIfNeeded()
         mine.isCollapsed = theirs.isCollapsed
@@ -167,34 +211,188 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         sidebar.adopt(other.sidebar.viewState)
     }
 
-    /// The tab's name: the user's, else the sessions in it, else the
-    /// placeholder.
-    private func refreshTitle() {
+    // MARK: Tabs
+
+    private func tab(_ id: UUID) -> SessionTab? {
+        tabs.first { $0.id == id }
+    }
+
+    private func tab(of pane: PaneView) -> SessionTab? {
+        tabs.first { $0.paneVC.owns(pane) }
+    }
+
+    /// The layout a pane is part of: its tab's.
+    private func layout(of pane: PaneView) -> PaneContainerViewController {
+        tab(of: pane)?.paneVC ?? paneVC
+    }
+
+    private func holds(_ tab: SessionTab) -> Bool {
+        tabs.contains { $0 === tab }
+    }
+
+    /// The tab a menu item is about (an item of a tab's own menu names
+    /// it), else the one that is showing.
+    private func tab(for sender: Any?) -> SessionTab {
+        ((sender as? NSMenuItem)?.representedObject as? SessionTab).flatMap { holds($0) ? $0 : nil } ?? selectedTab
+    }
+
+    /// Takes a tab into the strip: a new one, or one that arrives from
+    /// another workspace with its sessions running.
+    private func install(_ tab: SessionTab, at index: Int? = nil) {
+        let layout = tab.paneVC
+        layout.onLayoutChange = { [weak self] in
+            self?.window?.toolbar?.validateVisibleItems()
+            self?.refreshTitles()
+        }
+        layout.onContentChange = { [weak self] in self?.refreshTitles() }
+        layout.onEmptied = { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            self.tabEmptied(tab)
+        }
+        layout.onOpenConnection = { [weak self] connection, pane in self?.open(connection, in: pane) }
+        layout.contextMenuProvider = { [weak self] pane in self?.paneMenu(for: pane) }
+        tabs.insert(tab, at: min(max(index ?? tabs.count, 0), tabs.count))
+        area.add(layout)
+    }
+
+    /// Takes a tab out of the strip without touching its sessions: it was
+    /// closed (they are over by then) or is on its way to another window.
+    /// The tab beside it is shown in its place, and a blank one when it
+    /// was the last.
+    private func remove(_ tab: SessionTab) {
+        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        let layout = tab.paneVC
+        // In the tab that goes, or nowhere because what it was in is gone
+        // already: then it is the next tab's. Not when the user is typing
+        // elsewhere in the window, in the sidebar's filter for one.
+        let hadKeyboard = keyboardIsInside(layout.view) || window?.firstResponder === window
+        tabs.remove(at: index)
+        area.remove(layout)
+        layout.onLayoutChange = nil
+        layout.onContentChange = nil
+        layout.onEmptied = nil
+        layout.onOpenConnection = nil
+        layout.contextMenuProvider = nil
+        if tabs.isEmpty { install(SessionTab()) }
+        if selectedTab === tab {
+            let next = tabs[min(index, tabs.count - 1)]
+            selectedTab = next
+            area.show(next.paneVC)
+            if hadKeyboard { next.paneVC.focusedPane.focus() }
+        }
+        window?.toolbar?.validateVisibleItems()
+        refreshTitles()
+    }
+
+    private func keyboardIsInside(_ view: NSView) -> Bool {
+        (window?.firstResponder as? NSView)?.isDescendant(of: view) == true
+    }
+
+    /// Shows a tab. The keyboard goes to its session when the tab was
+    /// asked for (`takingKeyboard`), and also when it was in the session
+    /// that is no longer showing: it does not stay behind in there.
+    func select(_ tab: SessionTab, takingKeyboard: Bool = true) {
+        guard holds(tab) else { return }
+        let keyboardLeft = tab !== selectedTab && keyboardIsInside(selectedTab.paneVC.view)
+        selectedTab = tab
+        area.show(tab.paneVC)
+        if takingKeyboard || keyboardLeft { tab.paneVC.focusedPane.focus() }
+        window?.toolbar?.validateVisibleItems()
+        refreshTitles()
+    }
+
+    /// A blank tab at the end of the strip, not showing yet.
+    @discardableResult
+    private func addTab() -> SessionTab {
+        let tab = SessionTab()
+        install(tab)
+        // More than one tab is not a window of one tab's sessions.
+        standsAlone = false
+        refreshTitles()
+        return tab
+    }
+
+    /// File ▸ New Tab and the strip's "+": a blank tab, showing. From a
+    /// window of its sessions only it goes where sessions go from there.
+    @objc func newTab(_ sender: Any?) {
+        if standsAlone, let home = (NSApp.delegate as? AppDelegate)?.frontWholeWorkspace {
+            home.newTab(sender)
+            home.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        select(tabs.first { $0.isBlank } ?? addTab())
+    }
+
+    /// Closes a tab with every session in it, after a question when that
+    /// interrupts something.
+    func close(_ tab: SessionTab, asking: Bool = true) {
+        guard holds(tab) else { return }
+        let warnings = tab.paneVC.closeWarnings
+        if asking, !warnings.isEmpty {
+            let message = warnings.count == 1 ? warnings[0] : "\(warnings.count) active sessions will be disconnected."
+            guard Prompts.confirm(title: "Close “\(tab.title)”?", message: message, ok: "Close") else { return }
+        }
+        tab.paneVC.terminateAll()
+        if tabs.count == 1, standsAlone, !otherWorkspaces.isEmpty {
+            window?.close()
+        } else {
+            remove(tab)
+            if tabs.count == 1 { standsAlone = false }
+        }
+    }
+
+    @objc func closeTab(_ sender: Any?) { close(tab(for: sender)) }
+
+    /// Also reached by double-clicking the tab. An empty name goes back to
+    /// naming the tab after its sessions.
+    private func rename(_ tab: SessionTab) {
+        guard let entered = Prompts.askText(
+            title: "Rename Tab",
+            message: "Double-click a tab to rename it any time. Leave the name empty to have the tab named after its sessions.",
+            initial: tab.title, ok: "Rename") else { return }
+        let name = entered.trimmingCharacters(in: .whitespaces)
+        // Confirming the automatic name unchanged does not pin it.
+        if tab.customName == nil, name == tab.title { return }
+        tab.customName = name.isEmpty ? nil : name
+        refreshTitles()
+    }
+
+    @objc func renameTab(_ sender: Any?) { rename(tab(for: sender)) }
+
+    // Named apart from NSWindow's own actions for the system's window tabs
+    // (`selectNextTab:`, `selectPreviousTab:`), which every window has.
+    @objc func showNextTab(_ sender: Any?) { selectNeighbor(1) }
+    @objc func showPreviousTab(_ sender: Any?) { selectNeighbor(-1) }
+
+    private func selectNeighbor(_ delta: Int) {
+        guard tabs.count > 1, let index = tabs.firstIndex(where: { $0 === selectedTab }) else { return }
+        select(tabs[(index + delta + tabs.count) % tabs.count])
+    }
+
+    /// The strip and the window's title, from the tabs as they are now.
+    private func refreshTitles() {
+        area.tabBar.update(items: tabs.map { SessionTabBar.Item(id: $0.id, title: $0.title, status: $0.status) },
+                           selected: selectedTab.id)
+        area.showsTabBar = !(standsAlone && tabs.count == 1)
         guard let window else { return }
-        let title = customName ?? Self.title(for: paneVC.contents.map(\.tabTitle)) ?? placeholderName
+        let unnamed = selectedTab.customName == nil && selectedTab.paneVC.contents.isEmpty
+        let title = unnamed ? "Toolbox" : selectedTab.title
         if window.title != title { window.title = title }
     }
 
-    /// "web01", "web01, db02", "web01, db02 + 3".
-    static func title(for sessions: [String]) -> String? {
-        guard !sessions.isEmpty else { return nil }
-        let shown = sessions.prefix(2).joined(separator: ", ")
-        return sessions.count > 2 ? "\(shown) + \(sessions.count - 2)" : shown
-    }
-
-    /// The last pane was closed or moved away. A tab with nothing in it has
-    /// no reason to stay next to others, nor has a window that was only its
-    /// sessions; the only tab of a window does, as the place the next
-    /// session goes.
-    private func workspaceEmptied() {
+    /// A tab's last session was closed or moved away. A tab with nothing
+    /// in it has no reason to stay next to others, nor has a window that
+    /// was only its sessions; the only tab of a workspace does, as the
+    /// place the next session goes.
+    private func tabEmptied(_ tab: SessionTab) {
         // Not from inside the click or the move that emptied it, and only if
         // it is still empty by then.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window,
-                  self.paneVC.contents.isEmpty, self.paneVC.paneCount == 1,
-                  self.editorSheet == nil else { return }
-            if (window.tabbedWindows?.count ?? 1) > 1 || (self.standsAlone && !self.otherWorkspaces.isEmpty) {
-                window.close()
+        DispatchQueue.main.async { [weak self, weak tab] in
+            guard let self, let tab, self.holds(tab), tab.isBlank else { return }
+            if self.tabs.count > 1 {
+                self.remove(tab)
+            } else if self.standsAlone, !self.otherWorkspaces.isEmpty, self.editorSheet == nil {
+                self.window?.close()
             } else {
                 // The last workspace window there is: with its sidebar, to
                 // open the next session from.
@@ -203,52 +401,99 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         }
     }
 
-    // MARK: A window of its own
-
-    /// Looks at the tab group the window is in. AppKit changes that without
-    /// a word to the window's delegate: a tab dragged out of the bar is the
-    /// same window in a new group of its own, while the group it was in
-    /// lives on with the tabs left behind. That, and not being alone for
-    /// any other reason (the first window, the tab that is left when the
-    /// others close), is what makes a workspace a window of its sessions
-    /// only.
-    func noteTabGroup(tellingOthers: Bool = true) {
-        guard let window, let group = window.tabGroup else { return }
-        let tabs = group.windows.count
-        let before = groupSeen
-        if before?.group !== group || before?.tabs != tabs {
-            groupSeen = (group, tabs)
-            if tabs > 1 {
-                standsAlone = false
-            } else if let before, before.tabs > 1, before.group !== group,
-                      before.group.windows.contains(where: { $0 !== window }),
-                      !paneVC.contents.isEmpty {
-                standsAlone = true
-            }
-            // A tab that is not showing is not told of anything: it hears
-            // of a change to its group from the one that is.
-            if tellingOthers {
-                for other in otherWorkspaces { other.noteTabGroup(tellingOthers: false) }
-            }
+    /// A tab let go on the strip (`slot`: before the tab at that place) or
+    /// on the sessions: this workspace's own changes its place, another
+    /// workspace's moves here.
+    private func tabDropped(_ id: UUID, at slot: Int?) {
+        if let mine = tab(id) {
+            if let slot { reorder(mine, to: slot) }
+            return
         }
-        showOrHideTabBar()
+        guard let (owner, tab) = (NSApp.delegate as? AppDelegate)?.tab(id) else { return }
+        owner.move(tab, to: self, at: slot)
     }
 
-    /// Whether there is a tab bar to go back to: this is a window of its
+    private func reorder(_ tab: SessionTab, to slot: Int) {
+        guard let from = tabs.firstIndex(where: { $0 === tab }) else { return }
+        var to = min(max(slot, 0), tabs.count)
+        if to > from { to -= 1 }
+        guard to != from else { return }
+        tabs.remove(at: from)
+        tabs.insert(tab, at: to)
+        refreshTitles()
+    }
+
+    /// Moves a tab into another workspace, its sessions running.
+    func move(_ tab: SessionTab, to target: WorkspaceWindowController, at slot: Int? = nil) {
+        guard holds(tab) else { return }
+        if target === self {
+            reorder(tab, to: slot ?? tabs.count)
+            return
+        }
+        remove(tab)
+        target.adopt(tab, at: slot)
+        // A window of its sessions only that gave them away has nothing
+        // left to show.
+        if standsAlone, tabs.count == 1, tabs[0].isBlank, !otherWorkspaces.isEmpty {
+            window?.close()
+        }
+    }
+
+    /// Takes in a tab from another workspace and shows it.
+    private func adopt(_ tab: SessionTab, at slot: Int?) {
+        // A blank tab that was all there was makes way for it.
+        let blank = tabs.count == 1 && tabs[0].isBlank ? tabs[0] : nil
+        install(tab, at: slot)
+        select(tab)
+        if let blank { remove(blank) }
+        if tabs.count > 1 { standsAlone = false }
+        refreshTitles()
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func moveTabToWorkspace(_ sender: NSMenuItem) {
+        guard let (tab, target) = sender.representedObject as? (SessionTab, WorkspaceWindowController) else { return }
+        move(tab, to: target)
+    }
+
+    // MARK: A window of its own
+
+    /// Whether a tab can be taken out to be a window of its own: it has a
+    /// session, and it is not already all there is to such a window.
+    private func canDetach(_ tab: SessionTab) -> Bool {
+        !tab.paneVC.contents.isEmpty && !(standsAlone && tabs.count == 1)
+    }
+
+    /// Makes a tab a window of its own that shows its sessions only: what
+    /// dragging it out of the strip does (`screenPoint`: where it was let
+    /// go) and Window ▸ Move Tab to New Window. The workspace it leaves
+    /// keeps everything else, down to a blank tab when it was the last.
+    @discardableResult
+    func detach(_ tab: SessionTab, at screenPoint: NSPoint? = nil) -> WorkspaceWindowController? {
+        guard holds(tab), canDetach(tab), let delegate = NSApp.delegate as? AppDelegate, let window else { return nil }
+        // The size its sessions have now, so nothing in them has to change
+        // size for the move.
+        let size = tab.paneVC.view.frame.size
+        let corner = screenPoint.map { NSPoint(x: $0.x - 60, y: $0.y + 14) }
+            ?? NSPoint(x: window.frame.minX + 40, y: window.frame.maxY - 40)
+        remove(tab)
+        return delegate.newWorkspaceWindow(adopting: tab, standsAlone: true, contentSize: size, topLeft: corner)
+    }
+
+    @objc func detachTab(_ sender: Any?) { detach(tab(for: sender)) }
+
+    /// Whether there is a strip to go back to: this is a window of its
     /// sessions only, and a whole workspace window is open.
     private var canRejoinTabs: Bool {
         standsAlone && (NSApp.delegate as? AppDelegate)?.frontWholeWorkspace != nil
     }
 
-    /// The way back for a window that has no tab left to drag: it becomes
-    /// the last tab of the workspace window in front.
+    /// The way back for a window that has no tab to drag: its sessions
+    /// become the last tab of the workspace window in front, and the
+    /// window goes.
     @objc func rejoinTabs(_ sender: Any?) {
-        guard standsAlone, let window,
-              let group = (NSApp.delegate as? AppDelegate)?.frontWholeWorkspace?.window?.tabGroup else { return }
-        group.addWindow(window)
-        group.selectedWindow = window
-        window.makeKeyAndOrderFront(nil)
-        noteTabGroup()
+        guard standsAlone, let home = (NSApp.delegate as? AppDelegate)?.frontWholeWorkspace else { return }
+        for tab in tabs where !tab.isBlank { move(tab, to: home) }
     }
 
     private func applyChrome() {
@@ -266,26 +511,68 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             window.toolbar = toolbar
             sidebarItem.isCollapsed = sidebarWasCollapsed
         }
-        showOrHideTabBar()
-    }
-
-    /// A whole workspace shows the tab bar even with one tab, for the "+";
-    /// a window of its sessions only shows none. AppKit keeps one answer to
-    /// "the bar of a single tab" for all windows of a kind, the last one
-    /// given, and goes by it when a group changes (three tabs, one dragged
-    /// out, one closed: the last had no bar). So every workspace puts its
-    /// own bar right each time it looks.
-    private func showOrHideTabBar() {
-        guard let window, let group = window.tabGroup else { return }
-        let wanted = !standsAlone || group.windows.count > 1
-        if group.isTabBarVisible != wanted { window.toggleTabBar(nil) }
+        area.showsTabBar = !(standsAlone && tabs.count == 1)
     }
 
     /// What the window shows around its sessions, for `--snapshot`.
     var chromeDescription: String {
         let sidebarShown = splitVC.splitViewItems.first?.isCollapsed == false
         return "window=\(standsAlone ? "sessions only" : "whole") toolbar=\(window?.toolbar?.isVisible == true) "
-            + "sidebar=\(sidebarShown) tabBar=\(window?.tabGroup?.isTabBarVisible == true)"
+            + "sidebar=\(sidebarShown) tabBar=\(area.showsTabBar)"
+    }
+
+    // MARK: Search
+
+    /// The toolbar's search field: the sidebar's filter, at the other end
+    /// of the window.
+    private lazy var searchItem: NSSearchToolbarItem = {
+        let item = NSSearchToolbarItem(itemIdentifier: Self.searchItemID)
+        item.label = "Search"
+        item.toolTip = "Show only the connections and credentials whose name, host, user or folder holds this"
+        item.preferredWidthForSearchField = 240
+        let field = item.searchField
+        field.placeholderString = "Search"
+        field.sendsSearchStringImmediately = true
+        field.delegate = self
+        return item
+    }()
+
+    /// What the toolbar's search field holds.
+    var searchText: String { searchItem.searchField.stringValue }
+    var searchField: NSSearchField { searchItem.searchField }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard (obj.object as? NSSearchField) === searchItem.searchField else { return }
+        searchChanged()
+    }
+
+    /// The field was emptied by its × or by Escape.
+    func searchFieldDidEndSearching(_ sender: NSSearchField) {
+        guard sender === searchItem.searchField else { return }
+        searchChanged()
+    }
+
+    private func searchChanged() {
+        let text = searchItem.searchField.stringValue
+        sidebar.setFilter(text)
+        // What is searched for is found in the sidebar: it has to be there.
+        if !text.isEmpty, let item = splitVC.splitViewItems.first, item.isCollapsed {
+            item.isCollapsed = false
+        }
+    }
+
+    /// Return and the down arrow go on into the list of what was found.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === searchItem.searchField,
+              commandSelector == #selector(NSResponder.insertNewline(_:))
+                || commandSelector == #selector(NSResponder.moveDown(_:)) else { return false }
+        return sidebar.takeKeyboardInList()
+    }
+
+    /// View ▸ Search Connections: the keyboard into the toolbar's field.
+    @objc func searchConnections(_ sender: Any?) {
+        guard !standsAlone else { return }
+        searchItem.beginSearchInteraction()
     }
 
     // MARK: Connections
@@ -297,7 +584,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             return
         }
         guard let pane = target else {
-            let place = placeForNewSession()
+            let place = placeInFront()
             place.workspace.open(connection, in: place.pane)
             return
         }
@@ -306,18 +593,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             return
         case .ssh:
             let session = TerminalSessionView(connection: connection)
-            pane.setContent(session)
-            paneVC.setFocus(pane.id, makeFirstResponder: true)
+            put(session, in: pane)
             connect(session)
         case .rdp:
             let session = RdpSessionView(connection: connection)
-            pane.setContent(session)
-            paneVC.setFocus(pane.id, makeFirstResponder: true)
+            put(session, in: pane)
             connect(session)
         case .vnc:
             let session = VncSessionView(connection: connection)
-            pane.setContent(session)
-            paneVC.setFocus(pane.id, makeFirstResponder: true)
+            put(session, in: pane)
             connect(session)
         }
     }
@@ -408,7 +692,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
            !Prompts.confirm(title: "Reconnect “\(content.tabTitle)”?", message: warning, ok: "Reconnect") {
             return
         }
-        paneVC.setFocus(pane.id, makeFirstResponder: true)
+        layout(of: pane).setFocus(pane.id, makeFirstResponder: true)
         switch content {
         case let session as TerminalSessionView:
             session.prepareToReconnect(as: Self.saved(session.connection))
@@ -446,26 +730,23 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             return
         }
         guard let pane = target else {
-            let place = placeForNewSession()
+            let place = placeInFront()
             place.workspace.openFiles(connection, in: place.pane)
             return
         }
         let files = SftpPaneView(connection: connection)
-        pane.setContent(files)
-        paneVC.setFocus(pane.id, makeFirstResponder: true)
+        put(files, in: pane)
         connect(files)
     }
 
     /// Opens a terminal running the user's shell on this Mac.
     func openLocalTerminal(in target: PaneView? = nil) {
         guard let pane = target else {
-            let place = placeForNewSession()
+            let place = placeInFront()
             place.workspace.openLocalTerminal(in: place.pane)
             return
         }
-        let terminal = LocalTerminalView()
-        pane.setContent(terminal)
-        paneVC.setFocus(pane.id, makeFirstResponder: true)
+        put(LocalTerminalView(), in: pane)
     }
 
     @objc func newLocalTerminal(_ sender: Any?) { openLocalTerminal() }
@@ -691,28 +972,44 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         ((NSApp.delegate as? AppDelegate)?.workspaces ?? []).filter { $0 !== self }
     }
 
-    /// Moves a pane's session into another workspace, keeping it running.
-    func movePane(_ pane: PaneView, to target: WorkspaceWindowController) {
-        guard target !== self, let content = paneVC.lift(pane) else { return }
+    /// Sessions that closing the window would interrupt, in all its tabs.
+    var sessionsToWarnAbout: Int {
+        tabs.reduce(0) { $0 + $1.paneVC.sessionsToWarnAbout }
+    }
+
+    /// Ends every session of every tab.
+    func terminateAll() {
+        tabs.forEach { $0.paneVC.terminateAll() }
+    }
+
+    /// Moves a pane's session into another tab, of this workspace or
+    /// another, keeping it running: beside what is there.
+    func movePane(_ pane: PaneView, to target: SessionTab) {
+        guard let home = (NSApp.delegate as? AppDelegate)?.workspace(holding: target) else { return }
+        let from = layout(of: pane)
+        guard from !== target.paneVC else { return }
+        // Shown first: a layout that is showing takes the keyboard for what
+        // arrives in it.
+        home.select(target, takingKeyboard: false)
+        guard let content = from.lift(pane) else { return }
         target.paneVC.adopt(content)
-        target.window?.makeKeyAndOrderFront(nil)
+        home.window?.makeKeyAndOrderFront(nil)
     }
 
-    @objc func movePaneToNewWorkspace(_ sender: Any?) {
+    @objc func movePaneToNewTab(_ sender: Any?) {
         let pane = paneVC.focusedPane
-        guard canMoveToNewWorkspace, let delegate = NSApp.delegate as? AppDelegate else { return }
-        let target = delegate.newWorkspaceWindow(asTab: true, beside: window)
-        movePane(pane, to: target)
+        guard canMoveToNewTab else { return }
+        movePane(pane, to: addTab())
     }
 
-    /// A session that already has its workspace to itself gains nothing
-    /// from a new one.
-    private var canMoveToNewWorkspace: Bool {
+    /// A session that already has its tab to itself gains nothing from a
+    /// new one.
+    private var canMoveToNewTab: Bool {
         paneVC.focusedPane.content != nil && paneVC.paneCount > 1
     }
 
-    @objc func movePaneToWorkspace(_ sender: NSMenuItem) {
-        guard let target = sender.representedObject as? WorkspaceWindowController else { return }
+    @objc func movePaneToTab(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? SessionTab else { return }
         movePane(paneVC.focusedPane, to: target)
     }
 
@@ -730,22 +1027,21 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             menu.addItem(reconnect)
             menu.addItem(.separator())
         }
-        if canMoveToNewWorkspace {
-            let toNew = NSMenuItem(title: "Move to New Workspace", action: #selector(movePaneToNewWorkspace(_:)), keyEquivalent: "")
+        if canMoveToNewTab {
+            let toNew = NSMenuItem(title: "Move to New Tab", action: #selector(movePaneToNewTab(_:)), keyEquivalent: "")
             toNew.target = self
             menu.addItem(toNew)
         }
-        let others = otherWorkspaces
+        let others = ((NSApp.delegate as? AppDelegate)?.workspaces ?? []).flatMap(\.tabs).filter { $0 !== selectedTab }
         if !others.isEmpty {
-            let submenu = NSMenu(title: "Move to Workspace")
-            for workspace in others {
-                let item = NSMenuItem(title: workspace.window?.title ?? "Workspace",
-                                      action: #selector(movePaneToWorkspace(_:)), keyEquivalent: "")
+            let submenu = NSMenu(title: "Move to Tab")
+            for tab in others {
+                let item = NSMenuItem(title: tab.title, action: #selector(movePaneToTab(_:)), keyEquivalent: "")
                 item.target = self
-                item.representedObject = workspace
+                item.representedObject = tab
                 submenu.addItem(item)
             }
-            let parent = NSMenuItem(title: "Move to Workspace", action: nil, keyEquivalent: "")
+            let parent = NSMenuItem(title: "Move to Tab", action: nil, keyEquivalent: "")
             parent.submenu = submenu
             menu.addItem(parent)
         }
@@ -761,6 +1057,56 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         return menu
     }
 
+    /// The menu of a tab in the strip. Its items name the tab, which need
+    /// not be the one that is showing.
+    private func tabMenu(for tab: SessionTab) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = tab
+            menu.addItem(item)
+        }
+        // For the session of a tab that has one; in a tab that was split,
+        // each pane's own menu has it.
+        if tab.paneVC.contents.count == 1, Self.connection(of: tab.paneVC.contents.first) != nil {
+            add("Reconnect", #selector(reconnectTab(_:)))
+            menu.addItem(.separator())
+        }
+        add("Rename Tab…", #selector(renameTab(_:)))
+        add("Move Tab to New Window", #selector(detachTab(_:)))
+        let others = otherWorkspaces.filter { !$0.standsAlone }
+        if !others.isEmpty {
+            let submenu = NSMenu(title: "Move Tab to Workspace")
+            for workspace in others {
+                let item = NSMenuItem(title: workspace.window?.title ?? "Workspace",
+                                      action: #selector(moveTabToWorkspace(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = (tab, workspace)
+                submenu.addItem(item)
+            }
+            let parent = NSMenuItem(title: "Move Tab to Workspace", action: nil, keyEquivalent: "")
+            parent.submenu = submenu
+            menu.addItem(parent)
+        }
+        menu.addItem(.separator())
+        add("Close Tab", #selector(closeTab(_:)))
+        return menu
+    }
+
+    /// The pane of a tab's one session.
+    private func onlySession(of tab: SessionTab) -> PaneView? {
+        let filled = tab.paneVC.panesInOrder.filter { $0.content != nil }
+        return filled.count == 1 ? filled[0] : nil
+    }
+
+    @objc func reconnectTab(_ sender: Any?) {
+        let tab = tab(for: sender)
+        guard let pane = onlySession(of: tab) else { return }
+        select(tab)
+        reconnect(pane)
+    }
+
     // MARK: Actions (menu + toolbar)
 
     @objc func newConnection(_ sender: Any?) { edit(nil) }
@@ -771,7 +1117,13 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     @objc func focusNextPane(_ sender: Any?) { paneVC.focusNeighbor(1) }
     @objc func focusPreviousPane(_ sender: Any?) { paneVC.focusNeighbor(-1) }
 
+    /// Closes the focused pane, and with its last one the tab. A blank tab
+    /// among others is closed as a whole.
     @objc func closePane(_ sender: Any?) {
+        if selectedTab.isBlank {
+            if tabs.count > 1 { remove(selectedTab) }
+            return
+        }
         let pane = paneVC.focusedPane
         if let warning = pane.content?.closeWarning,
            !Prompts.confirm(title: "Close pane?", message: warning, ok: "Close") {
@@ -780,34 +1132,24 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
         paneVC.closePane(pane.id)
     }
 
-    /// Also reached by double-clicking the workspace's tab. An empty name
-    /// goes back to naming the tab after its sessions.
-    @objc func renameWorkspace(_ sender: Any?) {
-        guard let window else { return }
-        guard let entered = Prompts.askText(
-            title: "Rename Workspace",
-            message: "Double-click a tab to rename it any time. Leave the name empty to have the tab named after its sessions.",
-            initial: window.title, ok: "Rename") else { return }
-        let name = entered.trimmingCharacters(in: .whitespaces)
-        // Confirming the automatic name unchanged does not pin it.
-        if customName == nil, name == window.title { return }
-        customName = name.isEmpty ? nil : name
-        refreshTitle()
-    }
-
     private var canClosePane: Bool {
-        paneVC.focusedPane.content != nil || paneVC.paneCount > 1
+        paneVC.focusedPane.content != nil || paneVC.paneCount > 1 || tabs.count > 1
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(closePane(_:)): return canClosePane
+        case #selector(closeTab(_:)): return !(tabs.count == 1 && tab(for: menuItem).isBlank)
         case #selector(reconnectPane(_:)): return paneVC.focusedPane.content?.canReconnect ?? false
+        case #selector(reconnectTab(_:)): return onlySession(of: tab(for: menuItem))?.content?.canReconnect ?? false
         case #selector(rejoinTabs(_:)): return canRejoinTabs
+        case #selector(detachTab(_:)): return canDetach(tab(for: menuItem))
         case #selector(browseFiles(_:)): return focusedConnection.map { $0.kind.usesSsh || $0.kind.isFileTransfer } ?? false
-        case #selector(movePaneToNewWorkspace(_:)): return canMoveToNewWorkspace
-        case #selector(movePaneToWorkspace(_:)): return paneVC.focusedPane.content != nil
+        case #selector(movePaneToNewTab(_:)): return canMoveToNewTab
+        case #selector(movePaneToTab(_:)): return paneVC.focusedPane.content != nil
         case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)): return paneVC.paneCount > 1
+        case #selector(showNextTab(_:)), #selector(showPreviousTab(_:)): return tabs.count > 1
+        case #selector(searchConnections(_:)): return !standsAlone
         default: return true
         }
     }
@@ -822,14 +1164,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
 
     // MARK: NSWindowDelegate
 
-    /// After every event the window is on screen for: the moment to see
-    /// whether its tab was dragged out or dropped among others.
-    func windowDidUpdate(_ notification: Notification) {
-        noteTabGroup()
-    }
-
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        let live = paneVC.sessionsToWarnAbout
+        let live = sessionsToWarnAbout
         guard live > 0 else { return true }
         return Prompts.confirm(title: "Close “\(sender.title)”?",
                                message: "\(live) active session\(live == 1 ? "" : "s") will be disconnected.",
@@ -837,14 +1173,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     func windowWillClose(_ notification: Notification) {
-        paneVC.terminateAll()
-        let left = otherWorkspaces
+        terminateAll()
         (NSApp.delegate as? AppDelegate)?.windowControllerDidClose(self)
-        // The tabs left behind have one neighbour fewer, and no event of
-        // their own to notice it by when a session ended by itself.
-        DispatchQueue.main.async {
-            for workspace in left { workspace.noteTabGroup(tellingOthers: false) }
-        }
     }
 
     // MARK: NSToolbarDelegate
@@ -855,10 +1185,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
     private static let splitDownItem = NSToolbarItem.Identifier("splitDown")
     private static let closePaneItem = NSToolbarItem.Identifier("closePane")
     private static let browseFilesItem = NSToolbarItem.Identifier("browseFiles")
+    private static let searchItemID = NSToolbarItem.Identifier("searchConnections")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.toggleSidebar, .sidebarTrackingSeparator, Self.newConnectionItem, Self.localTerminalItem, .flexibleSpace,
-         Self.browseFilesItem, Self.splitRightItem, Self.splitDownItem, Self.closePaneItem]
+         Self.browseFilesItem, Self.splitRightItem, Self.splitDownItem, Self.closePaneItem, Self.searchItemID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -880,6 +1211,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate, NST
             return toolbarItem(id, symbol: "rectangle.split.1x2", label: "Split Down", action: #selector(splitDown(_:)))
         case Self.closePaneItem:
             return toolbarItem(id, symbol: "xmark.rectangle", label: "Close Pane", action: #selector(closePane(_:)))
+        case Self.searchItemID:
+            return searchItem
         default:
             return nil
         }

@@ -257,6 +257,10 @@ final class SidebarOutlineController: NSViewController, NSOutlineViewDataSource,
     private var didInitialExpand = false
     /// Expands every node on the first load (testing aid: `--expand-all`).
     var expandAllOnLoad = false
+    /// The filter's text changed in this sidebar: typed into its field, or
+    /// taken over from another sidebar. The toolbar's search field shows
+    /// the same text.
+    var onFilterChange: ((String) -> Void)?
 
     private static let libraryID = "group:library"
 
@@ -728,8 +732,26 @@ final class SidebarOutlineController: NSViewController, NSOutlineViewDataSource,
     // MARK: NSSearchFieldDelegate
 
     func controlTextDidChange(_ obj: Notification) {
+        filterTyped()
+    }
+
+    /// The field was emptied by its × or by Escape.
+    func searchFieldDidEndSearching(_ sender: NSSearchField) {
+        filterTyped()
+    }
+
+    private func filterTyped() {
+        guard filter != search.stringValue else { return }
         filter = search.stringValue
         rebuild()
+        onFilterChange?(filter)
+    }
+
+    /// Return and the down arrow go on into the list of what was found.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard commandSelector == #selector(NSResponder.insertNewline(_:))
+            || commandSelector == #selector(NSResponder.moveDown(_:)) else { return false }
+        return takeKeyboardInList()
     }
 
     // MARK: Filter field
@@ -742,12 +764,57 @@ final class SidebarOutlineController: NSViewController, NSOutlineViewDataSource,
     /// What the filter field holds.
     var filterText: String { search.stringValue }
 
+    /// Filters by a text typed elsewhere: the toolbar's search field.
+    func setFilter(_ text: String) {
+        loadViewIfNeeded()
+        guard filter != text || search.stringValue != text else { return }
+        search.stringValue = text
+        filter = text
+        rebuild()
+    }
+
+    /// Moves the keyboard from a filter field into the list. With a filter
+    /// set, the first connection found is selected, so that Return opens
+    /// it and the arrows go on from there; without one, whatever was
+    /// selected stays so. Says whether there was a list to go into.
+    @discardableResult
+    func takeKeyboardInList() -> Bool {
+        let rows = 0..<outline.numberOfRows
+        guard !rows.isEmpty else { return false }
+        func node(_ row: Int) -> SidebarNode? { outline.item(atRow: row) as? SidebarNode }
+        if !filter.isEmpty || outline.selectedRowIndexes.isEmpty {
+            let connection = rows.first { row in
+                if case .connection = node(row)?.kind { return true }
+                return false
+            }
+            if let row = connection ?? rows.first(where: { node($0)?.isGroup == false }) {
+                outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                outline.scrollRowToVisible(row)
+            }
+        }
+        view.window?.makeFirstResponder(outline)
+        return true
+    }
+
+    /// What is selected in the list, by name, and how many rows it has:
+    /// for the checks.
+    var listDescription: String {
+        let selected = selectedNodes.map(\.title).joined(separator: ", ")
+        return "rows=\(outline.numberOfRows) selected=[\(selected)] keyboard=\(view.window?.firstResponder === outline)"
+    }
+
+    /// Return in the list, as the keyboard makes it: opens what is
+    /// selected. For the checks.
+    func pressReturnInList() {
+        activateSelection()
+    }
+
     // MARK: Handing the view on
 
-    /// What a sidebar is showing. Every workspace tab has a sidebar of its
-    /// own; a session that opens in a new tab takes this along, so the tree
-    /// beside it is the one the session was picked from and the next
-    /// connection is where the last one was.
+    /// What a sidebar is showing. Every workspace has a sidebar of its own,
+    /// the same one whichever of its tabs is showing; a workspace opened
+    /// from another takes this along, so its tree starts out as the one the
+    /// user was looking at.
     struct ViewState {
         var filter: String
         var expanded: Set<String>
@@ -774,6 +841,7 @@ final class SidebarOutlineController: NSViewController, NSOutlineViewDataSource,
             search.stringValue = state.filter
             filter = state.filter
             rebuild()
+            onFilterChange?(filter)
         }
         // While a filter is set every folder is open (`rebuild` sees to
         // that each time), so there is nothing to copy. Otherwise go down

@@ -10,8 +10,9 @@ before committing, so the commit describes itself).
 Toolbox is a macOS native replacement for Termius + Royal TSX for the owner
 (uses Termius, Royal TSX and 1Password daily; prefers Rust).
 SSH terminals and local shells, RDP and VNC with dynamic resolution, file
-transfer; every session in a workspace tab of its own, with split panes for
-putting sessions side by side; connection objects in a Royal-style folder tree, a
+transfer; a workspace window with the connections in a sidebar and every
+session in a tab beside it, with split panes for putting sessions side by
+side; connection objects in a Royal-style folder tree, a
 credential vault with Touch ID, SSH key identities, dynamic folders fed
 by 1Password (`op` CLI) and Active Directory, and updates over the air
 (Sparkle). Royal TS reference material
@@ -58,8 +59,10 @@ directly and do not create feature branches unless they ask. The old
   H.264 test stream; `tools/make-h264-fixture.swift` regenerates it.
 - `App/` — SwiftPM package. AppKit shell: `App/` (delegate, menu,
   `Updates.swift`: the Sparkle updater),
-  `Workspace/` (window = workspace tab, `PaneContainerViewController`,
-  `PaneView`, `PaneLayout`), `Terminal/` (SwiftTerm: `TerminalSessionView`
+  `Workspace/` (`WorkspaceWindowController`: a window is a workspace;
+  `SessionTabs.swift`: a tab of it, the strip of tabs, the area they show
+  in; `PaneContainerViewController`: the panes of one tab; `PaneView`,
+  `PaneLayout`), `Terminal/` (SwiftTerm: `TerminalSessionView`
   for SSH, `LocalTerminalView` for a shell on this Mac), `Remote/` (RDP via
   IOSurface layer plus clipboard sharing, `ClipboardLog.swift`: the log of
   it; VNC via RoyalVNCKit), `Files/`
@@ -212,13 +215,19 @@ uses an existing credential for domain controllers and none for others. The fixt
 `security delete-generic-password -s com.dobbs.Toolbox.vault-key.e2e`.
 
 Launch args: `--connect <id>` / `--files <id>` / `--local-terminal`
-(repeatable; the first session takes the empty workspace, every further
-one a tab of its own), `--demo-type <text>` with `--demo-type-after <secs>`
+(repeatable; the first session takes the blank tab, every further one a
+tab of its own in the same workspace), `--demo-type <text>` with
+`--demo-type-after <secs>`
 (default 2; types a line into the first local terminal, and only in a run
 whose store is named in the environment), `--demo-merge` (after 3 s every
-other tab's sessions move into the first workspace as panes),
-`--demo-select-tab <n>` (shows that tab after 3 s and the last one again
-after 6 s), `--demo-key <letter>` (repeatable: presses ⌘ and that letter
+other tab's sessions move into the first tab as panes),
+`--demo-select-tab <n>` (shows that tab of the first workspace after 3 s,
+as a click on it does, and the last one again after 6 s;
+`--demo-select-tab-stay` leaves it at the first of the two),
+`--demo-next-tab`, `--demo-control-tab`, `--demo-close-tab <n>`,
+`--demo-new-workspace`, `--demo-move-tab <n>`, `--demo-search <text>`
+with `--demo-search-open` (all see below),
+`--demo-key <letter>` (repeatable: presses ⌘ and that letter
 with the keyboard wherever it is, the first after 3 s, each further one
 2 s later; a capital adds ⇧, so `T` is New Local Terminal and `f` Find),
 `--demo-filter-paste <id>` (see below), `--demo-pointer` (see below),
@@ -226,12 +235,13 @@ with the keyboard wherever it is, the first after 3 s, each further one
 `--demo-files-open <name>` (after 3 s, opens that entry in the first file
 browser as a double-click does),
 `--demo-detach-tab <n>`, `--demo-terminal-from <n>`,
-`--demo-toggle-sidebar <n>`, `--demo-rejoin-tabs <n>`,
-`--demo-merge-windows` (see below), `--demo-menus` (after 3 s, one
+`--demo-toggle-sidebar <n>`, `--demo-rejoin-tabs <n>` (see below),
+`--demo-menus` (after 3 s, one
 `menus:` line per menu of the menu bar, items and shortcuts; "(off)" on
 nearly everything is a run in the background, where no window has the
 keyboard), `--expand-all`,
-`--demo-move` (focused pane → new workspace), `--demo-close` (close the
+`--demo-move` (focused pane → new tab after 5 s; with `--demo-merge`,
+which gives the first tab several panes at 3 s), `--demo-close` (close the
 focused pane after 3 s), `--demo-split` (split it after 3 s, which resizes
 an RDP desktop), `--edit-connection <id|new>`,
 `--edit-provider <id|new>`, `--edit-credential <id|new>`,
@@ -254,19 +264,47 @@ open with that search typed), `-demoShowSecrets YES` and
 `TOOLBOX_KNOWN_HOSTS`, `TOOLBOX_KEYCHAIN_SERVICE`.
 
 `--demo-filter-paste <id>` is the check for keyboard shortcuts and for
-what a new tab inherits. It presses ⌘V through `NSApp.sendEvent` with the
-keyboard in the sidebar's filter (before that connection is opened, and
-again with it open), then with the keyboard in the session's pane, then
-opens a local terminal and compares the new tab's sidebar with the first
-(filter, open folders, selection, scroll position, width). One log line
-per step, `filter-paste: …`. The paste steps need the app frontmost (they
-log `active=` and `key=`); the clipboard is saved and put back inside the
-same call. For `rdp-local` the server's `keys=` count in
-`build/e2e/rdp_server.log` goes up by exactly one per run, in the step
-where the pane has the keyboard.
+what opening a second session leaves alone. It presses ⌘V through
+`NSApp.sendEvent` with the keyboard in the sidebar's filter (before that
+connection is opened, and again with it open), then in the toolbar's
+search field, then with the keyboard in the session's pane, then opens a
+local terminal, which has to become a second tab of the same workspace
+with the sidebar as it was (filter, open folders, selection, scroll
+position). One log line per step, `filter-paste: …`, each with what both
+fields hold: they are one filter and have to read the same. The paste
+steps need the app frontmost (they log `active=` and `key=`); the
+clipboard is saved and put back inside the same call. For `rdp-local` the
+server's `keys=` count in `build/e2e/rdp_server.log` goes up in the step
+where the pane has the keyboard and in no other (by four: Control and V,
+each down and up).
+
+`--demo-search <text>` is the check for the toolbar's search field, and
+it runs in the background. After 3 s it puts the keyboard in the field of
+the first workspace and types the text through the field's own editor, a
+second later presses Return there, and with `--demo-search-open` a second
+after that Return in the list. One `search:` line each, with what the
+toolbar's field and the sidebar's filter hold, the rows of the list, what
+is selected and whether the list has the keyboard: after the first Return
+the first connection found is selected and the keyboard is in the list,
+after the second the connection is open in a new tab (`snapshot.txt`).
+
+The tab checks, all on the first workspace and in the background unless
+said otherwise. `--demo-next-tab` does Window ▸ Show Next Tab after 3 s,
+up the responder chain from whatever has the keyboard.
+`--demo-control-tab` presses ⌃Tab after 9 s and 10.5 s and ⌃⇧Tab after
+12 s as the keyboard would, and logs who had the keyboard and which tab
+each press left showing; it needs the app in front, and after
+`--demo-select-tab 1` on a run that opened a remote desktop first, one of
+the presses is made with the keyboard in the desktop. `--demo-close-tab
+<n>` closes that tab after 3 s as its × does, without the question.
+`--demo-new-workspace` opens a second workspace after 2 s as File ▸ New
+Workspace does, and `--demo-move-tab <n>` moves that tab into the newest
+workspace after 4 s, as dropping it on that window does.
 
 `--demo-reconnect <secs>` is the check for reconnecting. That long after
-launch it goes through every pane and logs one `reconnect:` line each:
+launch it goes through every pane of every tab, showing each tab in turn
+(a right-click lands in the tab that is showing) and putting back the one
+that was, and logs one `reconnect:` line each:
 whether the session is running, over, or not to be reconnected now; what
 a right-click in the middle of the pane comes to (`the pane's menu [...]`
 with its items, or `left to the session`); and the items of the menu
@@ -275,7 +313,9 @@ out. Then it reconnects every session that can be, as the menu's item
 does, without the question a running shell gets. The right-click is made
 up and handed to the code that decides about it
 (`PaneContainerViewController.clicked`); no menu is put on screen, so
-that a menu does come up is not what this shows. With a host that ends
+that a menu does come up is not what this shows. The same click is also
+handed to the tabs that are not showing, which lie in the same place: a
+line that ends "TAKEN BY n TAB(S) NOT SHOWING" is a bug. With a host that ends
 sessions (`--end-after`, above) and an SSH server that was stopped and
 started, the lines read "over" with the pane's menu, and the snapshot
 afterwards shows the sessions live again, the SSH pane with its old text,
@@ -284,24 +324,25 @@ prompt (`snapshot.txt` has the last lines of every SSH pane too), a file
 browser with `folder=` where it was (`--demo-files-open docs` on
 `ftp-local` gives it a folder to be in).
 
-The window checks. `--demo-detach-tab <n>` takes the nth workspace (from
-1, in the order opened) out of the tab bar after 3 s with AppKit's own
-Move Tab to New Window, which leaves the windows as dragging the tab out
-does; `--demo-terminal-from <n>` opens a local terminal after 5 s as
-File ▸ New Local Terminal does with that workspace in front;
+The window checks. `--demo-detach-tab <n>` takes the nth tab of the first
+workspace (from 1) out of its strip after 3 s, by the call that dragging
+it out ends in and that Move Tab to New Window makes
+(`WorkspaceWindowController.detach`). The window it becomes is the newest
+workspace: number 2 when there was one. `--demo-terminal-from <n>` opens
+a local terminal after 5 s as File ▸ New Local Terminal does with the nth
+workspace window (from 1, in the order opened) in front;
 `--demo-toggle-sidebar <n>` sends View ▸ Toggle Sidebar up the responder
 chain of that workspace's window after 5 s; `--demo-rejoin-tabs <n>` does
-Move Window Back to Tabs after 6 s and `--demo-merge-windows` AppKit's
-Merge All Windows. Each workspace's line in `snapshot.txt` says what its
-window shows: `window=sessions only toolbar=false sidebar=false
-tabBar=false` for one taken out, `window=whole toolbar=true sidebar=true
-tabBar=true` for every other. The aids call `NSApp.updateWindows()`
-after their step: a workspace looks at its tab group when its window is
-updated, which the event loop does after every event and a run in the
-background has none of. A real drag of a tab cannot be made from a
-script (no Accessibility permission, and a drag session goes by the real
-mouse), so that the drag leaves the same state as the menu command is
-taken from AppKit, not seen.
+Move Window Back to Tabs for it after 6 s. Each workspace's line in
+`snapshot.txt` says what its window shows: `window=sessions only
+toolbar=false sidebar=false tabBar=false` for a tab taken out,
+`window=whole toolbar=true sidebar=true tabBar=true` for every other. A
+real drag of a tab cannot be made from a script (no Accessibility
+permission, and a drag session goes by the real mouse). The strip and
+the drag are the app's own code since 2026-12-09, no longer AppKit's:
+what a drag ends in is checked by these aids, the drag itself (the
+picture under the mouse, the marker between tabs, where letting go
+counts as "out") by nobody yet.
 
 `--demo-pointer` is the check for the remote pointer on screen. After 4 s
 it moves the window of the first remote desktop (not the mouse) so that
@@ -351,11 +392,17 @@ open" through "mac clipboard: change N holds text; offering it" and
 over". Do not empty a server's log file while the server runs (`: >`): it
 goes on writing at its old place and the file fills with zero bytes.
 
-The `snapshot.txt` report starts with one line per workspace tab (title,
-panes, sessions with "(not live)" and "(to reconnect)" where that holds,
-whether it is the selected tab and on screen, what its window shows, its
-sidebar's filter) and, for a terminal, the last lines of its screen (a
-local one also says what it knows about itself). Terminal panes draw with Metal, so they are
+The `snapshot.txt` report starts with one line per workspace window (its
+title, how many tabs and which is showing, whether it is on screen, what
+the window shows, the sidebar's filter and the toolbar's search, and
+where the keyboard is: `the tab showing`, `sidebar`, `elsewhere`,
+`nowhere`, or `A TAB NOT SHOWING`, which is a bug). Under it one line per
+tab (title, `dot=` for what the tab's dot says, panes, sessions with
+"(not live)" and "(to reconnect)" where that holds, whether it is
+showing) and, for a terminal, the last lines of its screen (a local one
+also says what it knows about itself). Window pictures show the tab that
+is showing; `desktop-N.png` is saved for every remote desktop, in
+whichever tab. Terminal panes draw with Metal, so they are
 black in `--snapshot` pictures; they are also black in a real screenshot
 of a window that is not on screen, because nothing is drawn then. To see a
 terminal, the instance has to be in front (`open` without `-g`) and the
@@ -462,38 +509,111 @@ as `Toolbox-*.ips` (JSON: header line, then body with `threads[].frames`).
   a live desktop in the window, ⌘V/⌘C/⌘X/⌘A/⌘Z never reached the
   sidebar's filter and the host got the letter instead (the owner's "I can
   only paste into the filter once"). SwiftTerm and RoyalVNCKit check.
+- A workspace is a window: one sidebar, one toolbar, and beside the
+  sidebar a strip of tabs with the sessions under it. The owner asked for
+  this on 2026-12-09 ("all sessions … should open in the same workspace
+  and the user will choose to open a new one if desired") and picked
+  tabs inside the workspace over panes side by side when asked which.
+  Up to 0.6.1 every session had a workspace of its own, a macOS window
+  tab with its own sidebar, which they had asked for on 2026-11-24
+  ("open in tabs instead of new panes") and which is what the new tabs
+  still are from where the user sits. The system's window tabs are not
+  used at all any more (`tabbingMode = .disallowed`,
+  `NSWindow.allowsAutomaticWindowTabbing = false`), and a second
+  workspace is a second window (File ▸ New Workspace). Do not bring back
+  automatic splits, and do not open a workspace the user did not ask for.
 - Where a session goes is decided in one place,
   `WorkspaceWindowController.placeForNewSession()`: an empty pane of the
-  workspace (the focused one first), otherwise a new workspace tab at the
-  end of the tab bar. `open`, `openFiles` and `openLocalTerminal` all go
-  through it when no pane is named; a drop on a pane and a move from
-  another workspace name theirs (`paneForAdoptedSession` still splits).
-  The owner asked for this on 2026-11-24: sessions open in tabs, arranging
-  them is the user's business. Do not bring back automatic splits.
-- A tab's title is the user's name for it (`customName`, set by Rename,
-  cleared by an empty name), else its sessions' `tabTitle`s, else
-  "Workspace N". `PaneContent.tabTitle` defaults to `title`; the SSH pane
-  keeps to the connection's name because remote shells change the title
-  with every prompt. Titles are refreshed from `onContentChange` and
+  tab that is showing (the focused one first), else a blank tab of the
+  workspace, else a new tab at the end of its strip. `open`, `openFiles`
+  and `openLocalTerminal` all go through it when no pane is named; a drop
+  on a pane and a move from another tab name theirs
+  (`paneForAdoptedSession` still splits).
+- A tab is a `SessionTab`: a `PaneContainerViewController` (its panes, as
+  a rule one) and the user's name for it. `WorkspaceWindowController`
+  keeps the tabs and always has at least one, blank when nothing is open;
+  `paneVC` is the layout of the tab that is showing, which is what the
+  menus and the toolbar act on. Everything that puts a tab in or takes it
+  out goes through `install` and `remove`, which wire and unwire the
+  layout's callbacks: a tab that moved to another window must not call
+  back into the one it left. A pane's own layout is found with
+  `layout(of:)`; do not assume it is `paneVC`.
+- The layouts of all tabs of a workspace are in the window at once, one
+  over the other, and all but one are hidden (`SessionAreaViewController`).
+  They are hidden and not taken out so that a session keeps its window,
+  its screen's scale and its size while its tab is not showing, as a tab
+  of a window in the background did; a remote desktop in such a tab is
+  resized with the window like the others. What follows from sharing a
+  window, each found the hard way or headed off:
+  - `PaneContainerViewController` looks at every mouse click in its
+    window. A layout that is not showing lies under the one that is, at
+    the same place, so `noteClick` and `clicked` do nothing unless
+    `isShowing`; otherwise a right-click in a running session would bring
+    up the menu of a session that is over in another tab.
+  - `setFocus(_:makeFirstResponder:)` takes the keyboard only for a
+    layout that is showing. `select(_:takingKeyboard:)` gives it to the
+    tab's focused pane when the tab was asked for, and also when it was
+    in the tab that stops showing: AppKit leaves the keyboard in a view
+    that is hidden, and keys would go on to a session nobody sees.
+  - A session that goes away by itself must not move the keyboard when
+    the user is typing elsewhere in the window (the sidebar's filter, the
+    toolbar's search): `keyboardIsOurs` in the layout and `hadKeyboard`
+    in `remove(_ tab:)`. It may when the keyboard was in what went away,
+    or is nowhere because that is gone already. Up to 0.6.1 this could
+    not come up: a tab was a window with a keyboard of its own.
+  - `RdpSessionView.mouseIsOverPane` is false for a desktop that is
+    hidden, or its pointer shape would show over another tab's session.
+- The strip (`SessionTabBar`) is the app's own. It shows what
+  `refreshTitles` hands it and keeps the views of tabs that stay: a tab
+  is shown by the press of the mouse that may go on to drag it, so the
+  view under the mouse must not be replaced in between. A tab's title is
+  the user's name for it (`customName`, set by Rename Tab, cleared by an
+  empty name), else its sessions' `tabTitle`s, else "New Tab";
+  `PaneContent.tabTitle` defaults to `title`, and the SSH pane keeps to
+  the connection's name because remote shells change the title with every
+  prompt. The window's title is the showing tab's. The dot is
+  `SessionTab.status`: green when every session runs, orange when one is
+  over and can be reconnected, grey in between. A session has to say
+  when either changes: `onStateChange` fires from `isLive` and, since
+  2026-12-09, from `ended` (`starting` in the file browser) too. A remote
+  desktop sets "not live" first and "over" a moment later, and its dot
+  stayed grey. Titles and dots are refreshed from `onContentChange` and
   `onLayoutChange`.
-- A workspace whose last pane is closed or lifted is told through
-  `paneVC.onEmptied` and closes its tab on the next turn of the run loop,
-  unless it is the only tab of its window. Everything that takes a pane
-  out goes through `PaneContainerViewController.remove` (which keeps the
-  focus rule below); `closePane` and `lift` report the emptiness. Empty
-  panes the user split off keep a tab alive.
-- Every workspace tab has a sidebar of its own. A new session's tab takes
-  over the look of the one it was opened from
-  (`matchSidebar(of:)`, `SidebarOutlineController.ViewState`: width,
-  filter, open folders, selection, scroll position). While a filter is set
-  every folder is open and `adopt` copies none; the outline must be tiled
-  before it is scrolled or the scroll is cut short. Sidebars rebuild once
-  per burst of model changes (10 ms debounce): `@Published` fires before
-  the value changes, so the wait is also what lets the rebuild see the new
-  lists, and with a dozen tabs the four lists of one store change used to
-  mean four rebuilds in every one of them. `folderMoved` still rebuilds at
-  once. Measured with 2,400 connections and 12 tabs: 6 ms a rebuild, 90 ms
-  to open a tab.
+- A tab whose last pane is closed or lifted is told through
+  `paneVC.onEmptied` and is taken out on the next turn of the run loop,
+  unless it is the only tab of its workspace, which stays as the blank
+  tab. Everything that takes a pane out goes through
+  `PaneContainerViewController.remove` (which keeps the focus rule
+  below); `closePane` and `lift` report the emptiness. Empty panes the
+  user split off keep a tab alive. ⌘W on a blank tab among others closes
+  the tab.
+- The tab actions are named apart from NSWindow's own for the system's
+  window tabs (`showNextTab:`, not `selectNextTab:`; `detachTab:`, not
+  `moveTabToNewWindow:`): every window has those, ahead of its controller
+  in the responder chain. And Show Previous Tab's key is the back tab
+  character (`\u{19}`) with ⌃⇧, not the tab character with ⇧: AppKit
+  finds an item that names tab and ⇧ for a plain ⌃Tab as well, and with
+  that item first in the menu ⌃Tab went backwards (seen with the trace of
+  who called `showPreviousTab`, 2026-12-09).
+- One sidebar per workspace, the same whichever tab is showing, and one
+  filter with two fields: the sidebar's own and the search field at the
+  right end of the toolbar (`NSSearchToolbarItem`; the owner asked for it
+  on 2026-12-09 with a picture of Royal TSX's). The sidebar holds the
+  filter; the toolbar's field calls `setFilter`, and `onFilterChange`
+  carries what is typed in the sidebar's field (or taken over by `adopt`)
+  the other way. Typing in the toolbar's field opens a sidebar that is
+  collapsed. Return or the down arrow in either field is
+  `takeKeyboardInList()`: with a filter set, the first connection found
+  is selected and the list has the keyboard, so a second Return opens it;
+  a first Return never connects by itself. A new workspace takes over the
+  look of the sidebar it was asked for from (`matchSidebar(of:)`,
+  `SidebarOutlineController.ViewState`: width, filter, open folders,
+  selection, scroll position). While a filter is set every folder is open
+  and `adopt` copies none; the outline must be tiled before it is
+  scrolled or the scroll is cut short. Sidebars rebuild once per burst of
+  model changes (10 ms debounce): `@Published` fires before the value
+  changes, so the wait is also what lets the rebuild see the new lists.
+  `folderMoved` still rebuilds at once.
 - Local terminals are SwiftTerm's `LocalProcessTerminalView` (pseudo-
   terminal, output parsed on its I/O thread). Four things about it:
   it is its own terminal delegate and answers OSC 52 clipboard queries
@@ -651,37 +771,29 @@ as `Toolbox-*.ips` (JSON: header line, then body with `threads[].frames`).
   text of RDP and VNC panes has a fixed light colour: the pane is black
   whatever the Mac's appearance, and the label colour was dark grey on it
   in light mode.
-- A window of its own (`standsAlone`). A tab dragged out of the bar is
-  the same `NSWindow` in a new tab group of its own, and the group it
-  was in lives on with the tabs left behind; AppKit tells nobody. So a
-  workspace looks at its group in `windowDidUpdate` (`noteTabGroup`):
-  alone now, in a different group object than before, and the old group
-  still holds other windows, means it was taken out. Alone for any other
-  reason (the first window, the tab left when its neighbours closed) does
-  not: the main window keeps its sidebar. More than one tab in the group
-  ends it. Three things that cost time. `toolbar.isVisible = false` is
-  shared by every toolbar with the same identifier: hiding one hid the
-  toolbar of every workspace opened afterwards, so the toolbar is taken
-  off the window (`window.toolbar = nil`) and put back. `toggleTabBar`
-  sets one answer for all windows of the tabbing identifier, the last one
-  given, and AppKit goes by it when a group changes (three tabs, one
-  taken out, one closed: the last had no bar), so every workspace puts
-  its own bar right each time it looks (`showOrHideTabBar`), and the
-  tabs left behind are told to look when a window closes, since a session
-  that ends by itself is no event. And a tab that is not showing gets no
-  `windowDidUpdate`: the workspace that notices a change tells the
-  others. Such a window takes no new tabs by the app's doing
-  (`AppDelegate.tabHost`, `placeForNewSession`): a session opened from it
-  goes to the whole workspace window in front, or a new one. The ways
-  back are Move Window Back to Tabs (`rejoinTabs`: Window menu and the
-  strip's menu) and View ▸ Toggle Sidebar, which
-  `WorkspaceSplitViewController` hands to the workspace. AppKit's Merge
-  All Windows works too when it is called, but do not count on the user
-  finding it: a `--demo-menus` run (in the background, the only kind
-  there was) lists AppKit's additions to the Edit menu and none of its
-  tab items (Merge All Windows, Show Tab Bar) in Window or View. The
-  strip above the session stays in such a window: it is where the
-  right-click is.
+- A window of its own (`standsAlone`). A tab taken out of the strip
+  (dragged out and let go where nothing takes tabs, or Move Tab to New
+  Window) becomes a workspace window that shows that tab's sessions only:
+  no sidebar, no toolbar, no strip. `detach` takes the tab out with its
+  sessions running and `AppDelegate.newWorkspaceWindow(adopting:
+  standsAlone:)` builds the window around it, sized so the sessions keep
+  the size they had. The workspace it left keeps everything, down to a
+  blank tab. Such a window is whole again when a second tab joins it
+  (dropped on its sessions, which is the only place it has to drop one),
+  when the sidebar is asked for (View ▸ Toggle Sidebar, which
+  `WorkspaceSplitViewController` hands to the workspace), and when its
+  sessions are gone and it is the last window. It takes no new sessions
+  by the app's doing (`placeForNewSession`, `newTab`): those go to the
+  whole workspace window in front, or a new one. Move Window Back to Tabs
+  (`rejoinTabs`: Window menu and the strip's menu) moves its tab to the
+  end of that window's strip and closes it. One thing from 0.6.1 that
+  still holds: `toolbar.isVisible = false` is shared by every toolbar
+  with the same identifier, and hiding one hid the toolbar of every
+  workspace opened afterwards, so the toolbar is taken off the window
+  (`window.toolbar = nil`) and put back. The rest of what 0.6.1 needed
+  (watching the tab group in `windowDidUpdate`, putting the system's tab
+  bar right) went with the system's tabs. The strip above the session
+  stays in such a window: it is where the right-click is.
 - Releases (`make release`) need a "Developer ID Application" identity and
   a notarytool keychain profile `toolbox-notary`; README "Sharing builds
   with the team" has the setup. The Team ID is the code in parentheses in
@@ -860,8 +972,6 @@ as `Toolbox-*.ips` (JSON: header line, then body with `threads[].frames`).
   when the signing certificate changes.
 - SwiftUI `Picker` popups are lazy: the `NSPopUpButton` has no item titles
   until opened; `performClick` on it opens the menu for a screenshot.
-- The workspace tab bar is private AppKit: `NSTabBar` is the hit-test view
-  (tabs are not separate views), `NSTabBarNewTabButton` is the "+".
 - `AuthKind` variants: `Password`, `KeyFile`, `Agent`, `Credential`,
   `StoredPassword` (secret in the vault under the connection id),
   `FolderCredential` (nearest folder's assignment; store keeps a path →
@@ -962,9 +1072,12 @@ certificate verification. Local terminals: entries in the tree with a name,
 a folder to start in and a command (needs a security review first, see the
 2026-11-24 addendum), entitlements so programs in a release build's
 terminal can script other apps. Tabs: dragging a pane onto a pane of
-another window, dragging a pane onto a tab, Reconnect in the menu of a
-tab itself (the tab bar's menu is AppKit's and has no hook; the strip
-under it has the item), reconnecting by itself after a drop, a VNC
+another tab or window, dragging a pane onto a tab, dragging a tab onto a
+pane's edge, dropping a connection on the strip, ⌘1 to ⌘9 for a tab, the
+strip under a tab doing without its own title and × while the tab has
+one session (it says the same as the tab; kept for the longer title, the
+drag handle and the right-click the owner was told about),
+reconnecting by itself after a drop, a VNC
 session that ends without an error still closes its pane (not looked at:
 no VNC server to try it on). Elsewhere: session restore
 (workspaces + layouts), broadcast input, jump hosts, port forwards, a
@@ -977,6 +1090,165 @@ kept for the key badge and the spinner when neither shows (names are cut
 38 points early in a narrow sidebar).
 
 ## Current state (update in every commit)
+
+As of 2026-12-09, on `main`: **sessions open as tabs of one workspace,
+and the toolbar has a search field. Built and checked on the laptop, not
+released yet.** `VERSION` is still 0.6.1 and installed copies have none
+of it. The owner read the report, which named what is not verified, and
+asked for the commit and a release as 0.6.2 ("commit the changes, build
+the app and publish as release 0.6.2"; the number is theirs, the session
+had suggested 0.7.0). Whether they tried the build first they did not
+say. This commit is the change; the version and the release follow.
+0.6.1 itself is as recorded further down.
+
+What the owner asked for (2026-12-09, with a picture of Royal TSX): "a
+searchfield needs to be on the right side of the application window as
+well as the left to filter names for remoting. royalTS and royalTSX
+handle this nicely", and "rdp sessions open in new workspaces. for
+example my jumpbox will open in workspace 1 and someserver will open in
+workspace 2. all sessions for ftp, ssh, terminals and rdp should open in
+the same workspace and the user will choose to open a new one if
+desired". The second undoes part of what they asked for on 2026-11-24
+(every session in a tab of its own, where a tab was a workspace), and it
+did not say how sessions are to share a workspace. That was put to them
+as one question with two sketches, tabs inside the workspace or panes
+side by side, and they chose tabs. Everything else was the session's
+call and is listed for them to overturn.
+
+What was built (the invariants have how it works and what must stay
+true):
+
+- **A workspace is a window with one sidebar and a strip of tabs above
+  the sessions**, beside the sidebar. Every new session is a tab of the
+  workspace it was asked for in. The macOS window tabs are gone.
+- **The search field** at the right end of the toolbar is the sidebar's
+  filter a second time: one filter, two fields, the same text in both.
+- A tab taken out is still a window of its sessions only, as in 0.6.1,
+  now by the app's own code.
+
+The session's calls:
+
+- ⌘T is New Tab (a blank one) where it was New Workspace; New Workspace
+  is ⌥⌘N and opens a second window. Close Tab is ⌥⌘W; ⌘W still closes
+  the pane, and with its last pane the tab.
+- Return or the down arrow in a search field goes into the list with the
+  first connection found selected; a second Return opens it. The first
+  never connects by itself. The filter stays set after a connection was
+  opened, as the sidebar's always did. ⌥⌘F puts the keyboard in the
+  toolbar's field. Typing there opens a sidebar that was collapsed.
+- A dot on every tab: green while its sessions run, orange when one is
+  over and waits to be reconnected, grey in between. Without it a session
+  that dropped in a tab nobody is looking at would show nowhere.
+- A tab's × asks before it interrupts something, as closing a window tab
+  did. The × of the strip above a session still does not, as before.
+- The strip above each session stays, so a tab with one session shows
+  its name and a × twice. It is where the longer title, the drag handle
+  and the right-click of 0.6.1's notes are. The owner was told it can go.
+- Menus: Move Pane to New Tab and Move Pane to Tab (were "Workspace"),
+  Rename Tab, Show Next and Previous Tab (⌃Tab, ⌃⇧Tab), Move Tab to New
+  Window, and in a tab's own menu Reconnect, Rename, Move Tab to New
+  Window, Move Tab to Workspace (with a second one open) and Close Tab.
+- Tabs are between 120 and 220 points wide; more than fit scroll, and a
+  button at the end of the strip lists them all.
+
+Three faults found by the checks and fixed before anyone saw them:
+
+- A tab that closed left the keyboard nowhere, and a session that ended
+  by itself would have taken it out of the search field into the next
+  session. It now goes to the tab that takes the place of the one that
+  went, and stays where the user is typing.
+- The dot of a remote desktop its host had ended stayed grey.
+- ⌃Tab went one tab back. A line with the callers of the action showed
+  the Show Previous Tab item taking the plain ⌃Tab. The first guess (two
+  actions for one press) was wrong.
+
+`make test`: 102, as before (nothing in `core/` changed; clippy not run
+for the same reason). In the app, as a second instance against the
+fixture and the local servers, in the background unless said, read from
+the log, `snapshot.txt` and the app's own pictures:
+
+- remote desktop, SSH, SFTP and FTP browsers and a local terminal, each a
+  tab of the one workspace, in the order opened; fourteen tabs, the strip
+  scrolled to the one showing;
+- `--demo-search`: text typed into the toolbar's field is in the
+  sidebar's filter and narrows the list; Return selects the first
+  connection and puts the keyboard in the list; Return there opens it in
+  a new tab;
+- tabs shown by `--demo-select-tab` and `--demo-next-tab`, the keyboard in
+  the tab showing each time and never in one that is not;
+- a tab closed (`--demo-close-tab`), the only tab closed (a blank one is
+  left), ⌘T's menu item (a blank tab), a pane moved out of a shared tab
+  into a tab of its own, every tab's sessions merged into one tab;
+- a second workspace opened and a tab moved into it;
+- a tab taken out ("sessions only" beside a whole workspace; picture), a
+  terminal opened from that window (a tab of the workspace window), Move
+  Window Back to Tabs, Toggle Sidebar in it;
+- a remote desktop its host ended and an SSH connection that was lost,
+  both in tabs that were not showing: the tabs stay, dots orange
+  (picture), and `--demo-reconnect` gets the pane's menu for a right-click
+  in each, with no tab that is not showing taking the click, and brings
+  both back; running sessions (FTP browser, local terminal) leave the
+  right-click to the session;
+- sessions that end as meant (`--exit-after`, `--sign-out-after`): the tab
+  closes whether it is showing or not, a window of its own closes, the
+  only tab turns blank; and with the keyboard in the sidebar's list at
+  that moment, it stays there.
+
+With the test copy in front, four runs of 14 to 18 seconds on the owner's
+screen: `--demo-filter-paste rdp-local` (⌘V lands in the sidebar's filter
+before and with a live desktop and in the toolbar's field, both fields
+the same each time; with the keyboard in the desktop neither changes and
+the server gets the key; the second session is a tab of the same
+workspace and the sidebar is as it was), `--demo-control-tab` (⌃Tab one
+tab on from a terminal and from inside a remote desktop, ⌃⇧Tab one back),
+and real screenshots: a terminal's text is there after its tab was not
+showing for three seconds, and the desktop in its tab.
+
+**Not verified, and the owner was told:**
+
+- Anything a real mouse does to the strip: a click on a tab, its ×, the
+  double-click to rename, "+", the button that lists all tabs, a tab's
+  menu. And above all **dragging a tab**: along the strip, into another
+  workspace, out into a window of its own. That code is new and the
+  app's own, and no check has run it; 0.6.1's drag was AppKit's. What a
+  drag ends in (`reorder`, `move`, `detach`) is what the aids call.
+- A real keyboard: typing in the search field (the aid types through the
+  field's editor), ⌃Tab and ⌃⇧Tab (made-up events; that a keyboard
+  reports ⌃⇧Tab as a back tab is from the documentation), ⌥⌘F, ⌥⌘N,
+  ⌥⌘W and ⌘T as key presses.
+- The questions before a tab or a window with sessions is closed, and
+  before quitting.
+- Light mode (every picture is from dark mode; the strip's colours are
+  the system's), a window too narrow for the search field (the system
+  turns it into a button), full screen, VoiceOver.
+- Anything against a real host, as before. New here: several remote
+  desktops in tabs of one window, all of which are asked for a new size
+  when the window changes size, as tabs of one window always were.
+
+Left behind on the laptop: `build/Toolbox.app` is the build of this
+state (a debug build, signed for this Mac, still calling itself 0.6.1),
+there for the owner to try; the fixture is in `build/e2e` with the
+remote desktop server's log emptied (it lists keys, and the test copy
+had the keyboard for a minute in all); the test servers are stopped; no
+Keychain item was made; the fixture's record of open folders was taken
+out of the preferences again. Local terminals in these runs were the
+owner's login shell, idle, and ended with each run; none was typed into.
+The paste check used the clipboard for moments and put it back inside
+the same call. The owner's copy from `/Applications` ran throughout and
+was not touched.
+
+For the next run. `pkill -f <text>` also ends the shell whose own command
+line holds that text, which a command that writes a script with a
+here-document does: write the script in one command, run it in the
+next. zsh does not split `$VAR` into words; a list of arguments is a
+bash array in a script. Runs in front were made without a local
+terminal where one was not the point (two SSH sessions to the echo
+server serve as terminals): what the owner types into a test copy that
+came up under their hands goes to whatever has its keyboard. And the
+check scripts were once more written in the session's scratch folder (a
+background run that ends in a snapshot, a run in front with real
+screenshots, the SSH server stopped and started on a schedule); the
+offer to put them into `tools/e2e/` stands.
 
 As of 2026-12-04, afternoon, on `main`. **Toolbox 0.6.1 (build 30) is
 published** as GitHub Release `v0.6.1` (from the laptop); the tag is on

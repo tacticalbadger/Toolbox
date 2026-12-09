@@ -13,7 +13,10 @@ final class VncSessionView: NSView, PaneContent, VNCConnectionDelegate {
     private var terminated = false
     /// The session is over (it failed, was cut off, or never got its
     /// credentials) and has not been started again.
-    private var ended = false
+    private var ended = false {
+        // What the tab says about the session goes by this too.
+        didSet { if ended != oldValue { onStateChange?() } }
+    }
     private let status = NSTextField(wrappingLabelWithString: "")
 
     // MARK: PaneContent

@@ -20,7 +20,7 @@ import AppKit
 @MainActor
 enum PointerCheck {
     static func run() {
-        let panes = (NSApp.delegate as? AppDelegate)?.workspaces.flatMap { $0.paneVC.contents } ?? []
+        let panes = (NSApp.delegate as? AppDelegate)?.sessions ?? []
         guard let pane = panes.compactMap({ $0 as? RdpSessionView }).first, let window = pane.window else {
             NSLog("pointer-check: no remote desktop is open")
             return

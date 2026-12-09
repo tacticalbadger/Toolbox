@@ -67,7 +67,10 @@ final class RdpSessionView: NSView, PaneContent {
     private var terminated = false
     /// The session is over (it failed, the host ended it, or it never got
     /// its credentials) and has not been started again.
-    private var ended = false
+    private var ended = false {
+        // What the tab says about the session goes by this too.
+        didSet { if ended != oldValue { onStateChange?() } }
+    }
     private let status = NSTextField(wrappingLabelWithString: "")
     private let notice = NSTextField(wrappingLabelWithString: "")
     private var noticeHide: DispatchWorkItem?
@@ -708,7 +711,9 @@ final class RdpSessionView: NSView, PaneContent {
     }
 
     private var mouseIsOverPane: Bool {
-        guard let window, window.isKeyWindow, NSApp.isActive else { return false }
+        // Not a desktop in a tab that is not showing: it lies under the
+        // one that is, at the same place.
+        guard let window, window.isKeyWindow, NSApp.isActive, !isHiddenOrHasHiddenAncestor else { return false }
         return visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
@@ -894,7 +899,8 @@ final class RdpSessionView: NSView, PaneContent {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard isLive, window?.firstResponder === self, event.modifierFlags.contains(.command) else { return false }
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        if Self.macShortcuts.contains(key) {
+        // ⌥⌘F is the Mac's too: the keyboard into the toolbar's search.
+        if Self.macShortcuts.contains(key) || (key == "f" && event.modifierFlags.contains(.option)) {
             // The remote is not to take ⌘ coming up again for a tap of its
             // Windows key, which opens the Start menu.
             session?.commandKeyUsed()

@@ -4,12 +4,15 @@
 #   tools/e2e/launch.sh [--fixture dir] [app args…]
 #   tools/e2e/launch.sh --connect echo --connect echo-1p
 # App args: --connect <id>, --files <id>, --local-terminal (repeatable,
-# each session in a tab of its own), --demo-type <text>
-# [--demo-type-after <secs>], --demo-merge, --demo-select-tab <n>,
+# each session a tab of the one workspace), --demo-type <text>
+# [--demo-type-after <secs>], --demo-merge, --demo-select-tab <n>
+# [--demo-select-tab-stay], --demo-next-tab, --demo-control-tab,
+# --demo-close-tab <n>, --demo-new-workspace, --demo-move-tab <n>,
+# --demo-search <text> [--demo-search-open],
 # --demo-key <letter>, --demo-filter-paste <id>, --demo-pointer,
 # --demo-rdp-keys, --demo-reconnect <secs>, --demo-files-open <name>,
 # --demo-detach-tab <n>, --demo-terminal-from <n>, --demo-toggle-sidebar <n>,
-# --demo-rejoin-tabs <n>, --demo-merge-windows, --demo-menus, --expand-all,
+# --demo-rejoin-tabs <n>, --demo-menus, --expand-all,
 # --demo-move, --demo-close, --demo-split, --edit-connection <id|new>,
 # --edit-provider <id|new>, --edit-credential <id|new>,
 # --demo-secrets <connection|credential|provider>,

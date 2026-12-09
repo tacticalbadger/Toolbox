@@ -123,7 +123,8 @@ final class PaneView: NSView, NSDraggingSource {
     var onDropConnection: ((Connection, DropZone) -> Void)?
     /// Context menu for the header (move to workspace, close).
     var contextMenuProvider: (() -> NSMenu?)?
-    /// The session came, went, or changed its title.
+    /// The session came, went, changed its title, or started or stopped
+    /// running.
     var onContentChange: (() -> Void)?
 
     var isFocused = false {
@@ -205,7 +206,11 @@ final class PaneView: NSView, NSDraggingSource {
             self?.titleLabel.stringValue = title
             self?.onContentChange?()
         }
-        newContent.onStateChange = { [weak self] in self?.refreshStatus() }
+        newContent.onStateChange = { [weak self] in
+            self?.refreshStatus()
+            // The tab above shows whether its sessions are running.
+            self?.onContentChange?()
+        }
         newContent.onFocus = { [weak self] in
             guard let self, !self.isFocused else { return }
             self.onFocusRequest?()

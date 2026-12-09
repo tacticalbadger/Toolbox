@@ -35,6 +35,25 @@ enum ShortcutPress {
         return true
     }
 
+    /// Presses ⌃Tab (⌃⇧Tab with `back`) the way the keyboard would, as
+    /// `command` does for a ⌘ shortcut: whatever has the keyboard is
+    /// offered it first, then the menu. Returns whether there was a key
+    /// window to press it in.
+    @discardableResult
+    static func controlTab(back: Bool = false) -> Bool {
+        guard let window = NSApp.keyWindow else { return false }
+        // As the keyboard reports them: a tab, and with ⇧ a back tab.
+        let characters = back ? "\u{19}" : "\t"
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero,
+                                           modifierFlags: back ? [.control, .shift] : .control,
+                                           timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil,
+                                           characters: characters, charactersIgnoringModifiers: characters,
+                                           isARepeat: false, keyCode: 48) else { return false }
+        NSApp.sendEvent(event)
+        return true
+    }
+
     /// For an app that is not in front, where AppKit has no key window to
     /// send anything to: does by hand what the menu would do with the
     /// shortcut. The item is looked up by its key and modifiers, and its

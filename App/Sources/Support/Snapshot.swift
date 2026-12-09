@@ -18,37 +18,48 @@ enum Snapshot {
             NSLog("snapshot: %@", line)
             report.append(line)
         }
-        // Every workspace tab with what is in it, whichever one is showing.
-        // For a terminal that includes the last lines on its screen,
-        // which is how a run without a screenshot can tell that the shell
-        // answered; like the pictures below, not something to produce from
-        // the owner's own sessions.
+        // Every workspace window with what it shows around its sessions,
+        // then every tab of it with what is in the tab, whichever one is
+        // showing. For a terminal that includes the last lines on its
+        // screen, which is how a run without a screenshot can tell that
+        // the shell answered; like the pictures below, not something to
+        // produce from the owner's own sessions.
         let workspaces = (NSApp.delegate as? AppDelegate)?.workspaces ?? []
         for (index, workspace) in workspaces.enumerated() {
             let window = workspace.window
-            let sessions = workspace.paneVC.contents.map {
-                "\(type(of: $0)):\($0.tabTitle)\($0.isLive ? "" : " (not live)")\($0.awaitsReconnect ? " (to reconnect)" : "")"
-            }
-            note("workspace-\(index + 1) title=\(window?.title ?? "") panes=\(workspace.paneVC.paneCount) "
-                + "sessions=[\(sessions.joined(separator: " | "))] "
-                + "tabs=\(window?.tabbedWindows?.count ?? 1) selected=\(window?.tabGroup?.selectedWindow === window) "
+            let showing = workspace.tabs.firstIndex { $0 === workspace.selectedTab }.map { $0 + 1 } ?? 0
+            let keyboard = (window?.firstResponder as? NSView).map { view in
+                view.isDescendant(of: workspace.paneVC.view) ? "the tab showing"
+                    : workspace.tabs.contains { view.isDescendant(of: $0.paneVC.view) } ? "A TAB NOT SHOWING"
+                    : view.isDescendant(of: workspace.sidebar.view) ? "sidebar" : "elsewhere"
+            } ?? "nowhere"
+            note("workspace-\(index + 1) title=\(window?.title ?? "") tabs=\(workspace.tabs.count) showing=\(showing) "
                 + "onScreen=\(window?.occlusionState.contains(.visible) == true) "
                 + "\(workspace.chromeDescription) "
-                + "filter=\(workspace.sidebar.filterText)")
-            for case let files as SftpPaneView in workspace.paneVC.contents {
-                note("  files connected=\(files.model.isConnected) folder=\(files.model.path) status=\(files.model.status ?? "")")
-            }
-            for case let terminal as TerminalSessionView in workspace.paneVC.contents {
-                note("  ssh \(terminal.tabTitle)")
-                let lines = terminal.screenText.split(separator: "\n", omittingEmptySubsequences: true)
-                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                for line in lines.suffix(12) { note("  | \(line)") }
-            }
-            for case let terminal as LocalTerminalView in workspace.paneVC.contents {
-                note("  terminal \(terminal.snapshotDescription)")
-                let lines = terminal.screenText.split(separator: "\n", omittingEmptySubsequences: true)
-                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                for line in lines.suffix(12) { note("  | \(line)") }
+                + "filter=\(workspace.sidebar.filterText) search=\(workspace.searchText) keyboard=\(keyboard)")
+            for (number, tab) in workspace.tabs.enumerated() {
+                let contents = tab.paneVC.contents
+                let sessions = contents.map {
+                    "\(type(of: $0)):\($0.tabTitle)\($0.isLive ? "" : " (not live)")\($0.awaitsReconnect ? " (to reconnect)" : "")"
+                }
+                note("  tab-\(number + 1) title=\(tab.title) dot=\(tab.status) panes=\(tab.paneVC.paneCount) "
+                    + "sessions=[\(sessions.joined(separator: " | "))] "
+                    + "showing=\(tab === workspace.selectedTab) hidden=\(tab.paneVC.view.isHidden)")
+                for case let files as SftpPaneView in contents {
+                    note("    files connected=\(files.model.isConnected) folder=\(files.model.path) status=\(files.model.status ?? "")")
+                }
+                for case let terminal as TerminalSessionView in contents {
+                    note("    ssh \(terminal.tabTitle)")
+                    let lines = terminal.screenText.split(separator: "\n", omittingEmptySubsequences: true)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    for line in lines.suffix(12) { note("    | \(line)") }
+                }
+                for case let terminal as LocalTerminalView in contents {
+                    note("    terminal \(terminal.snapshotDescription)")
+                    let lines = terminal.screenText.split(separator: "\n", omittingEmptySubsequences: true)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    for line in lines.suffix(12) { note("    | \(line)") }
+                }
             }
         }
         for (index, window) in NSApp.windows.enumerated() where window.isVisible {
